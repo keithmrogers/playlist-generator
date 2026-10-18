@@ -6,11 +6,13 @@ const bufferingBadge  = document.getElementById('buffering-badge');
 const btnPauseResume  = document.getElementById('btn-pause-resume');
 const btnSkip         = document.getElementById('btn-skip');
 const localAudio      = document.getElementById('local-audio');
+const moodGrid        = document.getElementById('mood-grid');
 
 const STORAGE_KEY = 'playback-mode';
 let activeMode = null;
 let paused = false;
 let activePlaylistName = null;
+let lastState = null;
 
 // --- Buffering timer ---
 
@@ -105,7 +107,7 @@ function setLoadingButton(name) {
 }
 
 function flashError(name) {
-  const btn = document.querySelector(`.mood-btn[data-name="${name}"]`);
+  const btn = document.querySelector(`.mood-btn[data-name="${CSS.escape(name)}"]`);
   if (!btn) return;
   btn.classList.remove('error');
   void btn.offsetWidth;
@@ -127,9 +129,25 @@ async function playPlaylist(name) {
   }
 }
 
-document.querySelectorAll('.mood-btn').forEach(btn => {
-  btn.addEventListener('click', () => playPlaylist(btn.dataset.name));
-});
+async function loadMoodButtons() {
+  try {
+    const res = await fetch('/playlists');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const list = await res.json();
+    moodGrid.replaceChildren(...list.map(({ name }) => {
+      const btn = document.createElement('button');
+      btn.className = 'mood-btn';
+      btn.dataset.name = name;
+      btn.textContent = name;
+      btn.addEventListener('click', () => playPlaylist(name));
+      return btn;
+    }));
+    // SSE may have delivered state before the buttons existed
+    if (lastState) updateUI(lastState);
+  } catch (err) {
+    console.error('Failed to load playlists', err);
+  }
+}
 
 // --- Playback controls ---
 
@@ -175,6 +193,7 @@ function connectSSE() {
 }
 
 function updateUI(state) {
+  lastState = state;
   activePlaylistName = state.playlistName;
   setActiveButton(activePlaylistName);
 
@@ -223,4 +242,5 @@ function updateUI(state) {
 
 // --- Init ---
 
+loadMoodButtons();
 connectSSE();

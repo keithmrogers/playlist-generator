@@ -153,11 +153,16 @@ main {
   padding: 1rem;
 }
 
-/* Fixed 2×2 grid */
+/* 2-column grid, populated from /playlists */
 .mood-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 0.75rem;
+}
+
+/* Odd button out spans the full row */
+.mood-btn:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
 }
 
 .mood-btn {
