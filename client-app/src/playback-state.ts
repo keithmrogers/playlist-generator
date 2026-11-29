@@ -5,6 +5,10 @@ import { YouTubeService } from './services/youtube-service.js';
 import { YouTubeCache } from './services/youtube-cache.js';
 import type { Playlist, Track } from './services/playlist-service.js';
 
+const SEARCH_TIMEOUT_MS = 15_000;
+const STREAM_SETUP_TIMEOUT_MS = 15_000;
+const BUFFERING_TIMEOUT_MS = 20_000;
+
 export interface NowPlayingState {
   playlistName: string | null;
   track: Track | null;
@@ -14,6 +18,11 @@ export interface NowPlayingState {
   loading: boolean;
 }
 
+interface PlayAttemptResult {
+  started: boolean;
+  retryable: boolean;
+}
+
 function shuffle<T>(arr: T[]): T[] {
   const a = [...arr];
   for (let i = a.length - 1; i > 0; i--) {
@@ -21,6 +30,21 @@ function shuffle<T>(arr: T[]): T[] {
     [a[i], a[j]] = [a[j]!, a[i]!];
   }
   return a;
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+    promise
+      .then((value) => {
+        clearTimeout(timer);
+        resolve(value);
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
 }
 
 export class PlaybackState {
@@ -34,6 +58,7 @@ export class PlaybackState {
   private pollInterval: ReturnType<typeof setInterval>;
   private advancing = false;
   private loading = false;
+  private bufferingSince?: number;
 
   constructor(discord: DiscordService, cachePath?: string) {
     this.discord = discord;
@@ -44,9 +69,30 @@ export class PlaybackState {
 
   private poll(): void {
     const status = this.discord.getPlayerStatus();
+
+    if (
+      status === AudioPlayerStatus.Buffering &&
+      this.bufferingSince &&
+      Date.now() - this.bufferingSince > BUFFERING_TIMEOUT_MS &&
+      !this.advancing
+    ) {
+      console.warn('[PlaybackState] Buffering timeout reached; skipping to next track');
+      this.bufferingSince = undefined;
+      this.yt.cancelStream();
+      this.advance().catch(() => {});
+      return;
+    }
+
     if (status === this.prevPlayerStatus) return;
     const wasPlaying = this.prevPlayerStatus === AudioPlayerStatus.Playing;
     const isIdle = status === AudioPlayerStatus.Idle;
+
+    if (status === AudioPlayerStatus.Buffering) {
+      this.bufferingSince = Date.now();
+    } else {
+      this.bufferingSince = undefined;
+    }
+
     this.prevPlayerStatus = status;
     if (wasPlaying && isIdle && !this.advancing) {
       this.advance().catch(() => {});
@@ -66,33 +112,65 @@ export class PlaybackState {
     this.tracks = shuffle(playlist.tracks);
     this.currentIndex = 0;
     this.broadcast();
-    this.playCurrentTrack().catch(() => {});
+    this.playWithFallback(false).catch(() => {});
   }
 
   async advance(): Promise<void> {
     if (!this.tracks.length) return;
-    this.advancing = true;
-    this.currentIndex = (this.currentIndex + 1) % this.tracks.length;
-    await this.playCurrentTrack();
-    this.advancing = false;
+    await this.playWithFallback(true);
   }
 
-  private async playCurrentTrack(): Promise<void> {
+  private async playWithFallback(startAtNextTrack: boolean): Promise<void> {
     if (!this.tracks.length) return;
+
+    this.advancing = true;
+    for (let attempt = 0; attempt < this.tracks.length; attempt++) {
+      if (startAtNextTrack || attempt > 0) {
+        this.currentIndex = (this.currentIndex + 1) % this.tracks.length;
+      }
+      startAtNextTrack = false;
+
+      const result = await this.playCurrentTrack();
+      if (result.started) {
+        this.advancing = false;
+        return;
+      }
+      if (!result.retryable) {
+        break;
+      }
+    }
+
+    this.advancing = false;
+    this.broadcast();
+  }
+
+  private async playCurrentTrack(): Promise<PlayAttemptResult> {
+    if (!this.tracks.length) return { started: false, retryable: false };
+    if (!this.discord.isVoiceReady()) {
+      this.loading = false;
+      this.broadcast();
+      console.warn('[PlaybackState] Discord voice connection is not ready; refusing to cycle tracks');
+      return { started: false, retryable: false };
+    }
+
     const track = this.tracks[this.currentIndex]!;
     const query = `${track.name} ${track.artists.join(' ')}`;
     this.loading = true;
     this.broadcast();
     try {
-      const video = await this.yt.search(query);
+      const video = await withTimeout(this.yt.search(query), SEARCH_TIMEOUT_MS, 'YouTube search');
       if (!video) throw new Error(`No YouTube result for: ${query}`);
-      const stream = await this.yt.getAudioStream(video.url);
-      const { stream: probed, type } = await demuxProbe(stream);
+      const stream = await withTimeout(this.yt.getAudioStream(video.url), STREAM_SETUP_TIMEOUT_MS, 'Audio stream setup');
+      const { stream: probed, type } = await withTimeout(demuxProbe(stream), STREAM_SETUP_TIMEOUT_MS, 'Audio probe');
       const resource = createAudioResource(probed, { inputType: type, metadata: { title: video.title, id: video.id } });
       this.loading = false;
       this.discord.playNow(resource);
-    } catch {
+      return { started: true, retryable: true };
+    } catch (err: any) {
       this.loading = false;
+      this.yt.cancelStream();
+      console.warn(`[PlaybackState] Failed to start track "${query}": ${String(err?.message ?? err)}`);
+      return { started: false, retryable: true };
     }
   }
 

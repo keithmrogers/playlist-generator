@@ -3,6 +3,7 @@ import { joinVoiceChannel, createAudioPlayer, AudioPlayer, AudioResource, VoiceC
 
 export class DiscordService {
   private lastPlayerStatus?: AudioPlayerStatus;
+  private lastPlayerError?: string;
   private client: Client;
   private player?: AudioPlayer;
   private token: string;
@@ -128,9 +129,13 @@ export class DiscordService {
       this.player.on('stateChange', (_old, newState) => {
         this.lastPlayerStatus = newState.status;
       });
-      this.player.on('error', () => {});
-      this.getVoiceConnection()?.subscribe(this.player);
+      this.player.on('error', (error) => {
+        this.lastPlayerError = error.message;
+        console.warn(`AudioPlayer error: ${error.message}`);
+      });
     }
+    // Re-subscribe every play attempt in case the voice connection was recreated.
+    this.getVoiceConnection()?.subscribe(this.player);
     this.player.play(resource);
   }
 
@@ -173,6 +178,14 @@ export class DiscordService {
   /** Get the last known AudioPlayer status */
   public getPlayerStatus(): AudioPlayerStatus | undefined {
     return this.lastPlayerStatus;
+  }
+
+  public getPlayerError(): string | undefined {
+    return this.lastPlayerError;
+  }
+
+  public isVoiceReady(): boolean {
+    return this.getVoiceConnection()?.state.status === VoiceConnectionStatus.Ready;
   }
   /** returns whether the Discord client is ready and the voice connection is established */
   public healthCheck(): { clientReady: boolean; connectionStatus?: string; connectionPing?: number } {

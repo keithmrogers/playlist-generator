@@ -180,6 +180,7 @@ app.get('/debug', (_req, res) => {
       clientReady: discord.healthCheck().clientReady,
       connectionStatus: conn?.state.status ?? 'none',
       connectionPing: conn?.ping,
+      playerError: discord.getPlayerError() ?? null,
     },
     playback: playback.getState(),
   });

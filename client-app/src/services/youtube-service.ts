@@ -99,7 +99,11 @@ export class YouTubeService {
       '-o', '-',
       '-f', 'bestaudio[ext=webm]/bestaudio/best',
       '--quiet',
+      '--no-update',
       '--no-playlist',
+      // Prefer mixed web/android clients; this avoids frequent 403 failures
+      // when YouTube temporarily restricts one client profile.
+      '--extractor-args', 'youtube:player_client=android,web',
     ];
     const proc = spawn(YTDLP_BIN, [...args, '--js-runtimes', `node:${process.execPath}`], { stdio: ['ignore', 'pipe', 'pipe'] });
     this.currentProcess = proc;
