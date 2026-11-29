@@ -78,11 +78,20 @@ app.get('/playlists', async (_req, res) => {
   const files = await playlists.getPlaylists();
   const result = await Promise.all(
     files.map(async (file) => {
-      const p = await playlists.loadPlaylist(file);
-      return { name: p.name, trackCount: p.tracks.length };
+      try {
+        const p = await playlists.loadPlaylist(file);
+        return { name: p.name, trackCount: p.tracks.length };
+      } catch (err) {
+        console.error(`Skipping invalid playlist ${file}:`, err);
+        return null;
+      }
     })
   );
-  res.json(result);
+  res.json(
+    result
+      .filter((p): p is { name: string; trackCount: number } => p !== null)
+      .sort((a, b) => a.name.localeCompare(b.name))
+  );
 });
 
 app.post('/play/:name', async (req, res) => {
@@ -171,6 +180,7 @@ app.get('/debug', (_req, res) => {
       clientReady: discord.healthCheck().clientReady,
       connectionStatus: conn?.state.status ?? 'none',
       connectionPing: conn?.ping,
+      playerError: discord.getPlayerError() ?? null,
     },
     playback: playback.getState(),
   });
