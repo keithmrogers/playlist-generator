@@ -21,6 +21,10 @@ podman build -t soundboard .
 podman run --env-file .env -v /path/to/playlists:/app/playlists -p 3000:3000 soundboard
 ```
 
+## CI and releases
+
+`.github/workflows/ci.yml` runs the Containerfile `test` stage (uploads coverage) and builds the runtime image on every PR and push to `main`. Pushing a `v*` tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) also pushes `ghcr.io/keithmrogers/playlist-generator:<tag>`, which the homelab stack pins.
+
 ## Architecture
 
 This is a TypeScript/Node.js HTTP server that streams ambient D&D music playlists to a Discord voice channel. A browser-based soundboard UI (served by the same server) lets you switch moods from a phone or laptop at the table.

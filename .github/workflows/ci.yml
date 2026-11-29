@@ -1,33 +1,39 @@
-name: CI
+name: ci
+
+# On a v* tag, also builds and pushes ghcr.io/keithmrogers/playlist-generator:<tag>
+# (tag kept as-is, e.g. v0.1.0), which the homelab stack pins.
 
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
-    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/playlist-generator
 
 jobs:
-  build:
+  test:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v3
+      - uses: actions/checkout@v4
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v3
 
-      - name: Build test stage
+      - name: Tests (test stage)
         uses: docker/build-push-action@v6
         with:
           context: ./client-app
           file: ./client-app/Containerfile
           target: test
           push: false
-          tags: playlist-generator:test-ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Export test coverage from Docker stage
+      - name: Export test coverage
         uses: docker/build-push-action@v6
         with:
           context: ./client-app
@@ -35,7 +41,6 @@ jobs:
           target: coverage-export
           outputs: type=local,dest=/tmp/test-coverage
           cache-from: type=gha
-          cache-to: type=gha,mode=max
 
       - name: Upload coverage artifact
         uses: actions/upload-artifact@v4
@@ -44,12 +49,43 @@ jobs:
           path: /tmp/test-coverage/coverage
           if-no-files-found: error
 
-      - name: Build runtime image
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to ghcr.io
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image tags and labels
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=ref,event=tag
+            type=ref,event=pr
+            type=sha,format=short
+
+      - name: Build (and push on a v* tag)
         uses: docker/build-push-action@v6
         with:
           context: ./client-app
           file: ./client-app/Containerfile
-          push: false
-          tags: playlist-generator:ci
+          platforms: linux/amd64
+          push: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
