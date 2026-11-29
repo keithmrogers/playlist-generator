@@ -23,7 +23,18 @@ podman run --env-file .env -v /path/to/playlists:/app/playlists -p 3000:3000 sou
 
 ## CI and releases
 
-`.github/workflows/ci.yml` runs the Containerfile `test` stage (uploads coverage) and builds the runtime image on every PR and push to `main`. Pushing a `v*` tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) also pushes `ghcr.io/keithmrogers/playlist-generator:<tag>`, which the homelab stack pins.
+`.github/workflows/ci.yml` runs the Containerfile `test` stage (uploads coverage) and builds the runtime image on every PR and push to `main`.
+
+Releasing is one click, via `.github/workflows/release.yml`:
+
+1. Merge to `main` and let `ci` go green.
+2. Actions -> **release** -> **Run workflow** from `main`, pick the bump (`minor` default, or `patch`/`major`).
+3. It checks `ci` passed for that commit, builds and pushes `ghcr.io/keithmrogers/playlist-generator:<tag>`, creates the tag (bumped from the latest `v*.*.*`), and opens a PR on `keithmrogers/homelab` bumping `stacks/playlist-generator/compose.yaml`. If that stack doesn't exist yet, it warns and skips the PR.
+4. Merge the homelab PR when ready; that redeploys the soundboard.
+
+If a job fails, use "Re-run failed jobs". Re-running the whole workflow after the tag exists fails by design. `.github/scripts/test.sh` checks the release scripts locally.
+
+**One-time token setup:** the homelab PR needs a fine-grained PAT (owner `keithmrogers`, repo `homelab` only, Contents + Pull requests read/write) saved as the `HOMELAB_TOKEN` Actions secret in this repo. Without it the release still tags and pushes the image, and the run warns.
 
 ## Architecture
 
