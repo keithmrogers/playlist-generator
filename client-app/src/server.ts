@@ -6,7 +6,8 @@ import { DiscordService } from './services/discord-service.js';
 import { PlaylistService } from './services/playlist-service.js';
 import { PlaybackState } from './playback-state.js';
 import { YouTubeService } from './services/youtube-service.js';
-import { PLAYLIST_FOLDER } from './config.js';
+import { TrackEditsStore } from './services/track-edits.js';
+import { DATA_FOLDER, PLAYLIST_FOLDER } from './config.js';
 
 const token = process.env['DISCORD_TOKEN'];
 const channelId = process.env['DISCORD_VOICE_CHANNEL_ID'];
@@ -21,7 +22,7 @@ const publicDir = path.join(__dirname, '..', 'src', 'public');
 const PORT = parseInt(process.env['PORT'] ?? '3000', 10);
 
 const discord = new DiscordService(token, channelId);
-const playlists = new PlaylistService(PLAYLIST_FOLDER);
+const playlists = new PlaylistService(PLAYLIST_FOLDER, new TrackEditsStore(path.join(DATA_FOLDER, 'track-edits.json')));
 const cachePath = path.join(__dirname, '..', 'youtube-cache.json');
 const playback = new PlaybackState(discord, cachePath);
 const localYt = new YouTubeService();

@@ -49,7 +49,8 @@ EXPOSE 3000
 
 # Secrets: supply via --env-file .env or --secret (see README)
 # Required: DISCORD_TOKEN, DISCORD_VOICE_CHANNEL_ID
-# Optional: PORT (default 3000), PLAYLIST_FOLDER (default /app/playlists)
-# Mount playlists: -v /host/playlists:/app/playlists
+# Optional: PORT (default 3000), PLAYLIST_FOLDER (default /app/playlists), DATA_FOLDER (default /app/data)
+# Mount playlists (read-only is fine): -v /host/playlists:/app/playlists:ro
+# Mount edits (removed songs, thumbs-up counts; must be writable): -v /host/data:/app/data
 
 CMD ["node", "dist/server.js"]
