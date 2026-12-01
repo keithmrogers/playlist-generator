@@ -1,102 +1,35 @@
 import { jest } from '@jest/globals';
-import { Readable, PassThrough } from 'stream';
+import { PassThrough } from 'stream';
 import { EventEmitter } from 'events';
 
-const mockStdout = new Readable({ read() {} });
-const mockStderr = new Readable({ read() {} });
-const mockProcess = {
-  stdout: mockStdout,
-  stderr: mockStderr,
-  on: jest.fn().mockReturnThis(),
-  kill: jest.fn(),
-  killed: false,
-};
-
 jest.unstable_mockModule('child_process', () => ({
-  spawn: jest.fn(() => mockProcess),
+  spawn: jest.fn(),
 }));
 
-describe('YouTubeService.getAudioStream', () => {
+// A fake child process with real streams, so piping can be observed
+const fakeProc = () => {
+  const proc: any = new EventEmitter();
+  proc.stdin = new PassThrough();
+  proc.stdout = new PassThrough();
+  proc.kill = jest.fn();
+  proc.exitCode = null;
+  proc.signalCode = null;
+  jest.spyOn(proc, 'on');
+  jest.spyOn(proc.stdout, 'on');
+  return proc;
+};
+
+const URL = 'https://www.youtube.com/watch?v=test123';
+
+describe('YouTubeService.openAudio', () => {
   let service: any;
   let spawnMock: jest.Mock;
 
-  beforeEach(async () => {
-    jest.clearAllMocks();
-    mockProcess.on = jest.fn().mockReturnThis();
-    mockProcess.kill = jest.fn();
-    (mockStdout as any).on = jest.fn().mockReturnThis();
-    (mockStderr as any).on = jest.fn().mockReturnThis();
-
-    const { spawn } = await import('child_process');
-    spawnMock = spawn as jest.Mock;
-    spawnMock.mockImplementation((() => mockProcess) as any);
-
-    const { YouTubeService } = await import('../../src/services/youtube-service.js');
-    service = new YouTubeService();
-  });
-
-  it('spawns the bundled yt-dlp binary with the correct args', async () => {
-    await service.getAudioStream('https://www.youtube.com/watch?v=test123');
-
-    expect(spawnMock).toHaveBeenCalledWith(
-      expect.stringContaining('yt-dlp'),
-      expect.arrayContaining([
-        'https://www.youtube.com/watch?v=test123',
-        '-o', '-',
-        '-f', 'bestaudio[ext=webm]/bestaudio/best',
-        '--quiet',
-        '--no-playlist',
-        '--js-runtimes',
-        expect.stringContaining('node:'),
-      ]),
-      expect.objectContaining({ stdio: ['ignore', 'pipe', 'pipe'] })
-    );
-  });
-
-  it('returns the stdout stream from the spawned process', async () => {
-    const stream = await service.getAudioStream('https://www.youtube.com/watch?v=test123');
-    expect(stream).toBe(mockStdout);
-  });
-
-  it('registers error suppression on the process and stream', async () => {
-    await service.getAudioStream('https://www.youtube.com/watch?v=test123');
-    expect(mockProcess.on).toHaveBeenCalledWith('error', expect.any(Function));
-    expect((mockStderr as any).on).toHaveBeenCalledWith('error', expect.any(Function));
-    expect((mockStdout as any).on).toHaveBeenCalledWith('error', expect.any(Function));
-  });
-
-  it('cancelStream kills the active process', async () => {
-    await service.getAudioStream('https://www.youtube.com/watch?v=test123');
-    service.cancelStream();
-    expect(mockProcess.kill).toHaveBeenCalledWith('SIGINT');
-  });
-
-  it('cancelStream is a no-op when no stream is active', async () => {
-    expect(() => service.cancelStream()).not.toThrow();
-    expect(mockProcess.kill).not.toHaveBeenCalled();
-  });
-});
-
-describe('YouTubeService.startMp3Stream', () => {
-  let service: any;
-  let spawnMock: jest.Mock;
-
-  // A fake child process with real streams, so piping can be observed
-  const fakeProc = () => {
-    const proc: any = new EventEmitter();
-    proc.stdin = new PassThrough();
-    proc.stdout = new PassThrough();
-    proc.kill = jest.fn();
-    proc.exitCode = null;
-    proc.signalCode = null;
-    return proc;
-  };
-  // Each startMp3Stream call spawns yt-dlp, then ffmpeg
-  const queueSpawns = () => {
-    const ytdlp = fakeProc();
-    const ffmpeg = fakeProc();
-    spawnMock.mockImplementationOnce((() => ytdlp) as any).mockImplementationOnce((() => ffmpeg) as any);
-    return { ytdlp, ffmpeg };
+  // Queue the processes the next openAudio call will spawn (yt-dlp, then ffmpeg for mp3)
+  const queueSpawns = (n: number) => {
+    const procs = Array.from({ length: n }, fakeProc);
+    for (const p of procs) spawnMock.mockImplementationOnce((() => p) as any);
+    return procs;
   };
 
   beforeEach(async () => {
@@ -108,74 +41,104 @@ describe('YouTubeService.startMp3Stream', () => {
   });
   afterEach(() => jest.useRealTimers());
 
-  it('spawns yt-dlp and an ffmpeg MP3 encoder, and returns ffmpeg output', () => {
-    const { ffmpeg } = queueSpawns();
+  describe('webm (Discord)', () => {
+    it('spawns only yt-dlp, with the streaming args, and returns its stdout', () => {
+      const [ytdlp] = queueSpawns(1);
 
-    const handle = service.startMp3Stream('https://www.youtube.com/watch?v=test123');
+      const handle = service.openAudio(URL, 'webm');
 
-    expect(spawnMock).toHaveBeenNthCalledWith(
-      1,
-      expect.stringContaining('yt-dlp'),
-      expect.arrayContaining(['https://www.youtube.com/watch?v=test123', '-o', '-', '--no-playlist']),
-      expect.anything()
-    );
-    expect(spawnMock).toHaveBeenNthCalledWith(
-      2,
-      expect.stringContaining('ffmpeg'),
-      expect.arrayContaining(['-i', 'pipe:0', '-c:a', 'libmp3lame', '-f', 'mp3', 'pipe:1']),
-      expect.anything()
-    );
-    expect(handle.stream).toBe(ffmpeg.stdout);
+      expect(spawnMock).toHaveBeenCalledTimes(1);
+      expect(spawnMock).toHaveBeenCalledWith(
+        expect.stringContaining('yt-dlp'),
+        expect.arrayContaining([
+          URL, '-o', '-', '-f', 'bestaudio[ext=webm]/bestaudio/best', '--quiet', '--no-playlist',
+          '--js-runtimes', expect.stringContaining('node:'),
+        ]),
+        expect.objectContaining({ stdio: ['ignore', 'pipe', 'ignore'] })
+      );
+      expect(handle.stream).toBe(ytdlp.stdout);
+    });
+
+    it('silences process and stream errors', () => {
+      const [ytdlp] = queueSpawns(1);
+      service.openAudio(URL, 'webm');
+
+      expect(ytdlp.on).toHaveBeenCalledWith('error', expect.any(Function));
+      expect(ytdlp.stdout.on).toHaveBeenCalledWith('error', expect.any(Function));
+    });
+
+    it('cancel stops yt-dlp, and is safe to call twice', () => {
+      const [ytdlp] = queueSpawns(1);
+      const handle = service.openAudio(URL, 'webm');
+
+      handle.cancel();
+      handle.cancel();
+
+      expect(ytdlp.kill).toHaveBeenCalledTimes(1);
+      expect(ytdlp.kill).toHaveBeenCalledWith('SIGINT');
+    });
   });
 
-  it('pipes yt-dlp output into ffmpeg input', async () => {
-    const { ytdlp, ffmpeg } = queueSpawns();
-    service.startMp3Stream('https://www.youtube.com/watch?v=test123');
+  describe('mp3 (browser)', () => {
+    it('spawns yt-dlp and an ffmpeg MP3 encoder, and returns ffmpeg output', () => {
+      const [, ffmpeg] = queueSpawns(2);
 
-    ytdlp.stdout.write(Buffer.from('webm-bytes'));
-    await new Promise(r => setImmediate(r));
+      const handle = service.openAudio(URL, 'mp3');
 
-    expect(ffmpeg.stdin.read()?.toString()).toBe('webm-bytes');
-  });
+      expect(spawnMock).toHaveBeenNthCalledWith(
+        1,
+        expect.stringContaining('yt-dlp'),
+        expect.arrayContaining([URL, '-o', '-', '--no-playlist']),
+        expect.anything()
+      );
+      expect(spawnMock).toHaveBeenNthCalledWith(
+        2,
+        expect.stringContaining('ffmpeg'),
+        expect.arrayContaining(['-i', 'pipe:0', '-c:a', 'libmp3lame', '-f', 'mp3', 'pipe:1']),
+        expect.anything()
+      );
+      expect(handle.stream).toBe(ffmpeg.stdout);
+    });
 
-  it('cancel stops both processes, escalating only while they are still running', () => {
-    jest.useFakeTimers();
-    const { ytdlp, ffmpeg } = queueSpawns();
-    const handle = service.startMp3Stream('https://www.youtube.com/watch?v=test123');
+    it('pipes yt-dlp output into ffmpeg input', async () => {
+      const [ytdlp, ffmpeg] = queueSpawns(2);
+      service.openAudio(URL, 'mp3');
 
-    handle.cancel();
-    expect(ytdlp.kill).toHaveBeenCalledWith('SIGINT');
-    expect(ffmpeg.kill).toHaveBeenCalledWith('SIGINT');
+      ytdlp.stdout.write(Buffer.from('webm-bytes'));
+      await new Promise(r => setImmediate(r));
 
-    ytdlp.signalCode = 'SIGINT'; // yt-dlp exited; ffmpeg ignored SIGINT
-    jest.advanceTimersByTime(100);
-    expect(ytdlp.kill).not.toHaveBeenCalledWith('SIGTERM');
-    expect(ffmpeg.kill).toHaveBeenCalledWith('SIGTERM');
+      expect(ffmpeg.stdin.read()?.toString()).toBe('webm-bytes');
+    });
 
-    jest.advanceTimersByTime(400);
-    expect(ffmpeg.kill).toHaveBeenCalledWith('SIGKILL');
-  });
+    it('cancel stops both processes, escalating only while they are still running', () => {
+      jest.useFakeTimers();
+      const [ytdlp, ffmpeg] = queueSpawns(2);
+      const handle = service.openAudio(URL, 'mp3');
 
-  it("cancelling an older stream leaves a newer one alone (Safari's probe request)", () => {
-    const first = queueSpawns();
-    const probe = service.startMp3Stream('https://www.youtube.com/watch?v=test123');
-    const second = queueSpawns();
-    service.startMp3Stream('https://www.youtube.com/watch?v=test123');
+      handle.cancel();
+      expect(ytdlp.kill).toHaveBeenCalledWith('SIGINT');
+      expect(ffmpeg.kill).toHaveBeenCalledWith('SIGINT');
 
-    probe.cancel();
+      ytdlp.signalCode = 'SIGINT'; // yt-dlp exited; ffmpeg ignored SIGINT
+      jest.advanceTimersByTime(100);
+      expect(ytdlp.kill).not.toHaveBeenCalledWith('SIGTERM');
+      expect(ffmpeg.kill).toHaveBeenCalledWith('SIGTERM');
 
-    expect(first.ytdlp.kill).toHaveBeenCalled();
-    expect(second.ytdlp.kill).not.toHaveBeenCalled();
-    expect(second.ffmpeg.kill).not.toHaveBeenCalled();
-  });
+      jest.advanceTimersByTime(400);
+      expect(ffmpeg.kill).toHaveBeenCalledWith('SIGKILL');
+    });
 
-  it('cancelStream stops the latest MP3 stream', () => {
-    const { ytdlp, ffmpeg } = queueSpawns();
-    service.startMp3Stream('https://www.youtube.com/watch?v=test123');
+    it('cancelling one stream leaves another alone', () => {
+      const first = queueSpawns(2);
+      const a = service.openAudio(URL, 'mp3');
+      const second = queueSpawns(2);
+      service.openAudio(URL, 'mp3');
 
-    service.cancelStream();
+      a.cancel();
 
-    expect(ytdlp.kill).toHaveBeenCalledWith('SIGINT');
-    expect(ffmpeg.kill).toHaveBeenCalledWith('SIGINT');
+      expect(first[0].kill).toHaveBeenCalled();
+      expect(second[0].kill).not.toHaveBeenCalled();
+      expect(second[1].kill).not.toHaveBeenCalled();
+    });
   });
 });

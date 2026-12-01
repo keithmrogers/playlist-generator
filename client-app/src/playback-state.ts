@@ -3,6 +3,8 @@ import type { Response } from 'express';
 import { DiscordService } from './services/discord-service.js';
 import { YouTubeService } from './services/youtube-service.js';
 import { YouTubeCache } from './services/youtube-cache.js';
+import { AudioCache } from './services/audio-cache.js';
+import type { AudioCacheStatus } from './services/audio-cache.js';
 import { isSameTrack } from './services/playlist-service.js';
 import type { Playlist, Track } from './services/playlist-service.js';
 
@@ -51,6 +53,8 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): 
 export class PlaybackState {
   private discord: DiscordService;
   private yt: YouTubeService;
+  /** Discord audio: the song playing now plus the next one, fetched ahead */
+  private audio: AudioCache;
   private playlist: Playlist | null = null;
   private tracks: Track[] = [];
   private currentIndex = 0;
@@ -65,6 +69,7 @@ export class PlaybackState {
     this.discord = discord;
     const cache = cachePath ? new YouTubeCache(cachePath) : undefined;
     this.yt = new YouTubeService(cache);
+    this.audio = new AudioCache(this.yt, 'webm');
     this.pollInterval = setInterval(() => this.poll(), 200);
   }
 
@@ -79,7 +84,7 @@ export class PlaybackState {
     ) {
       console.warn('[PlaybackState] Buffering timeout reached; skipping to next track');
       this.bufferingSince = undefined;
-      this.yt.cancelStream();
+      this.audio.dropCurrent();
       this.advance().catch(() => {});
       return;
     }
@@ -107,7 +112,7 @@ export class PlaybackState {
     this.prevPlayerStatus = undefined;
     this.advancing = false;
     this.discord.stop();
-    this.yt.cancelStream();
+    this.audio.clear();
 
     this.playlist = playlist;
     this.tracks = shuffle(playlist.tracks);
@@ -159,17 +164,18 @@ export class PlaybackState {
     this.loading = true;
     this.broadcast();
     try {
-      const video = await withTimeout(this.yt.search(query), SEARCH_TIMEOUT_MS, 'YouTube search');
-      if (!video) throw new Error(`No YouTube result for: ${query}`);
-      const stream = await withTimeout(this.yt.getAudioStream(video.url), STREAM_SETUP_TIMEOUT_MS, 'Audio stream setup');
-      const { stream: probed, type } = await withTimeout(demuxProbe(stream), STREAM_SETUP_TIMEOUT_MS, 'Audio probe');
-      const resource = createAudioResource(probed, { inputType: type, metadata: { title: video.title, id: video.id } });
+      // Instant when this song was prefetched while the previous one played
+      const audio = await withTimeout(this.audio.open(track), SEARCH_TIMEOUT_MS, 'YouTube search');
+      if (!audio) throw new Error(`No YouTube result for: ${query}`);
+      const { stream: probed, type } = await withTimeout(demuxProbe(audio.stream), STREAM_SETUP_TIMEOUT_MS, 'Audio probe');
+      const resource = createAudioResource(probed, { inputType: type, metadata: { title: track.name } });
       this.loading = false;
       this.discord.playNow(resource);
+      this.prefetchNext();
       return { started: true, retryable: true };
     } catch (err: any) {
       this.loading = false;
-      this.yt.cancelStream();
+      this.audio.dropCurrent();
       console.warn(`[PlaybackState] Failed to start track "${query}": ${String(err?.message ?? err)}`);
       return { started: false, retryable: true };
     }
@@ -180,11 +186,13 @@ export class PlaybackState {
     this.advancing = true;   // block poll-loop advance while tearing down
     this.playlist = null;
     this.tracks = [];
+    this.audio.clear();
     this.advancing = false;
     this.broadcast();
   }
 
   async loadLocalMode(playlist: Playlist): Promise<void> {
+    this.audio.clear();
     this.playlist = playlist;
     this.tracks = shuffle(playlist.tracks);
     this.currentIndex = 0;
@@ -222,6 +230,7 @@ export class PlaybackState {
     }
 
     if (!wasCurrent || options.local) {
+      this.prefetchNext();
       this.broadcast();
       return true;
     }
@@ -231,7 +240,7 @@ export class PlaybackState {
     this.prevPlayerStatus = undefined;
     this.advancing = false;
     this.discord.stop();
-    this.yt.cancelStream();
+    this.audio.dropCurrent();
     this.broadcast();
     if (this.tracks.length) {
       this.playWithFallback(false).catch(() => {});
@@ -248,8 +257,25 @@ export class PlaybackState {
     const copy = { ...track, artists: [...track.artists] };
     this.tracks.push(copy);
     if (!this.playlist.tracks.some(t => isSameTrack(t, track))) this.playlist.tracks.push(copy);
+    this.prefetchNext();
     this.broadcast();
     return true;
+  }
+
+  /** The song after the current one, or undefined when there's nothing else to play. */
+  peekNextTrack(): Track | undefined {
+    if (this.tracks.length < 2) return undefined;
+    return this.tracks[(this.currentIndex + 1) % this.tracks.length];
+  }
+
+  /** Keep the Discord prefetch pointed at the song after the current one. */
+  private prefetchNext(): void {
+    if (this.audio.active) this.audio.prefetch(this.peekNextTrack());
+  }
+
+  /** What the Discord audio cache holds (for /debug). */
+  audioStatus(): AudioCacheStatus {
+    return this.audio.status();
   }
 
   /**
@@ -317,6 +343,6 @@ export class PlaybackState {
   destroy(): void {
     clearInterval(this.pollInterval);
     this.discord.stop();
-    this.yt.destroy();
+    this.audio.clear();
   }
 }

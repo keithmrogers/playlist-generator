@@ -34,6 +34,13 @@ jest.unstable_mockModule('youtube-dl-exec', () => ({
   create: jest.fn(() => mockYtInstance),
 }));
 
+// Let the Discord play path run without a real voice connection
+jest.unstable_mockModule('@discordjs/voice', () => ({
+  AudioPlayerStatus: { Idle: 'idle', Buffering: 'buffering', Playing: 'playing', AutoPaused: 'autopaused', Paused: 'paused' },
+  demuxProbe: jest.fn(async (stream: unknown) => ({ stream, type: 'webm/opus' })),
+  createAudioResource: jest.fn((stream: unknown) => ({ stream })),
+}));
+
 const testPlaylist = {
   name: 'Ambient',
   tracks: [
@@ -230,6 +237,46 @@ describe('PlaybackState — local mode methods', () => {
 
       expect(state.setThumbsUp({ name: 'Nope', artists: [] }, 1)).toBe(false);
       state.destroy();
+    });
+  });
+
+  describe('prefetching the next song (Discord mode)', () => {
+    it('fetches the next song once one starts, and plays it from the prefetch when the song ends', async () => {
+      mockDiscord.isVoiceReady.mockReturnValue(true);
+      const state = new PlaybackState(mockDiscord as any);
+      const opened: string[] = [];
+      const prefetched: (string | undefined)[] = [];
+      (state as any).audio = {
+        open: jest.fn(async (t: any) => { opened.push(t.name); return { stream: new Readable({ read() {} }), cancel() {} }; }),
+        prefetch: jest.fn((t: any) => prefetched.push(t?.name)),
+        dropCurrent: jest.fn(),
+        clear: jest.fn(),
+        active: true,
+        status: () => ({ current: null, next: null }),
+      };
+      const settle = () => new Promise(r => setTimeout(r, 5));
+
+      await state.load(testPlaylist);
+      await settle();
+      const order = (state as any).tracks.map((t: any) => t.name);
+      expect(opened).toEqual([order[0]]);
+      expect(prefetched).toEqual([order[1]]);
+      expect(mockDiscord.playNow).toHaveBeenCalledTimes(1);
+
+      // The song ends naturally: Playing -> Idle
+      mockDiscord.getPlayerStatus.mockReturnValue('playing' as never);
+      (state as any).poll();
+      mockDiscord.getPlayerStatus.mockReturnValue('idle' as never);
+      (state as any).poll();
+      await settle();
+
+      expect(opened).toEqual([order[0], order[1]]);
+      expect(prefetched).toEqual([order[1], order[2]]);
+      expect(mockDiscord.playNow).toHaveBeenCalledTimes(2);
+
+      state.destroy();
+      mockDiscord.isVoiceReady.mockReturnValue(false);
+      mockDiscord.getPlayerStatus.mockReturnValue(undefined as never);
     });
   });
 

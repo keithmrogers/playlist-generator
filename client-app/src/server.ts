@@ -6,6 +6,7 @@ import { DiscordService } from './services/discord-service.js';
 import { PlaylistService } from './services/playlist-service.js';
 import { PlaybackState } from './playback-state.js';
 import { YouTubeService } from './services/youtube-service.js';
+import { AudioCache } from './services/audio-cache.js';
 import { TrackEditsStore } from './services/track-edits.js';
 import { DATA_FOLDER, PLAYLIST_FOLDER } from './config.js';
 
@@ -26,6 +27,8 @@ const playlists = new PlaylistService(PLAYLIST_FOLDER, new TrackEditsStore(path.
 const cachePath = path.join(__dirname, '..', 'youtube-cache.json');
 const playback = new PlaybackState(discord, cachePath);
 const localYt = new YouTubeService();
+// Local mode (the browser plays): the song playing now plus the next one, fetched ahead
+const localAudio = new AudioCache(localYt, 'mp3');
 let discordLoggedIn = false;
 let discordVoiceConnected = false;
 const app = express();
@@ -257,9 +260,6 @@ app.get('/stream/:name', async (req, res) => {
     return;
   }
 
-  // Kill any existing local stream process
-  localYt.cancelStream();
-
   // Load playlist in local mode if it changed
   const state = playback.getState();
   if (state.playlistName !== playlist.name) {
@@ -273,20 +273,24 @@ app.get('/stream/:name', async (req, res) => {
   }
 
   try {
-    const query = `${track.name} ${track.artists.join(' ')}`;
-    const video = await localYt.search(query);
-    if (!video) {
+    // MP3, not WebM/Opus: plays in iPhone Safari as well as desktop browsers.
+    // Instant when this song was prefetched while the previous one played, and
+    // a repeat request for the same song (Safari) replays it from memory.
+    const audio = await localAudio.open(track);
+    if (!audio) {
       res.status(404).json({ error: 'No YouTube result for track' });
       return;
     }
-    if (clientGone) return;
-    // MP3, not WebM/Opus: plays in iPhone Safari as well as desktop browsers
-    const audio = localYt.startMp3Stream(video.url);
+    if (clientGone) {
+      audio.cancel();
+      return;
+    }
     res.setHeader('Content-Type', 'audio/mpeg');
     res.setHeader('Cache-Control', 'no-store');
     audio.stream.pipe(res);
-    // Cancel only this request's pipeline (see startMp3Stream)
+    // Stop feeding only this request; the download itself is owned by the cache
     res.on('close', () => audio.cancel());
+    localAudio.prefetch(playback.peekNextTrack());
   } catch {
     if (!res.headersSent) res.status(500).json({ error: 'Failed to stream audio' });
   }
@@ -302,6 +306,7 @@ app.get('/debug', (_req, res) => {
       playerError: discord.getPlayerError() ?? null,
     },
     playback: playback.getState(),
+    prefetch: { discord: playback.audioStatus(), local: localAudio.status() },
   });
 });
 
@@ -320,7 +325,7 @@ const server = app.listen(PORT);
 
 process.on('SIGTERM', () => {
   playback.destroy();
-  localYt.destroy();
+  localAudio.clear();
   discord.destroy();
   server.close(() => process.exit(0));
 });
