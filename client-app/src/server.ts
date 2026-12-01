@@ -200,6 +200,11 @@ app.post('/playlists/:name/tracks/thumbs-up', async (req, res) => {
 });
 
 app.get('/stream/:name', async (req, res) => {
+  // Safari often probes a media URL and closes it straight away; don't start a
+  // pipeline for a request that's already gone.
+  let clientGone = false;
+  res.on('close', () => { clientGone = true; });
+
   const playlist = await findPlaylist(req.params['name']!);
   if (!playlist) {
     res.status(404).json({ error: `Playlist "${req.params['name']}" not found` });
@@ -228,10 +233,14 @@ app.get('/stream/:name', async (req, res) => {
       res.status(404).json({ error: 'No YouTube result for track' });
       return;
     }
-    const stream = await localYt.getAudioStream(video.url);
-    res.setHeader('Content-Type', 'audio/webm');
-    stream.pipe(res);
-    req.on('close', () => localYt.cancelStream());
+    if (clientGone) return;
+    // MP3, not WebM/Opus: plays in iPhone Safari as well as desktop browsers
+    const audio = localYt.startMp3Stream(video.url);
+    res.setHeader('Content-Type', 'audio/mpeg');
+    res.setHeader('Cache-Control', 'no-store');
+    audio.stream.pipe(res);
+    // Cancel only this request's pipeline (see startMp3Stream)
+    res.on('close', () => audio.cancel());
   } catch {
     if (!res.headersSent) res.status(500).json({ error: 'Failed to stream audio' });
   }

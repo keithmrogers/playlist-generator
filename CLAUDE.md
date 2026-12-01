@@ -57,6 +57,7 @@ This is a TypeScript/Node.js HTTP server that streams ambient D&D music playlist
 - **Non-blocking playback:** `DiscordService.playNow()` starts the audio player without awaiting — `PlaybackState`'s poll loop handles advancement via the Playing→Idle state transition. This avoids concurrent `playResource` promise conflicts when switching playlists mid-song.
 - **Playlist switching — immediate cut:** `PlaybackState.load()` resets `prevPlayerStatus = undefined` before calling `discord.stop()`, preventing the poll loop from misreading the forced Idle as a natural track end and triggering a spurious advance.
 - **YouTube subprocess:** `YouTubeService` uses `child_process.spawn` (not `execFile`) to avoid buffer size limits; errors are suppressed to prevent unhandled rejections.
+- **Local mode (browser plays the audio, incl. iPhone):** `GET /stream/:name` pipes yt-dlp through ffmpeg and serves `audio/mpeg`, since iPhone Safari is unreliable with WebM/Opus. Each request gets its own pipeline handle and cancels only that one on `res` close, because Safari probes a media URL and re-requests it. The browser auto-advances on `ended` (via `POST /skip?local=1`) and sets Media Session metadata for lock-screen controls.
 - **SSE:** `GET /status` uses Server-Sent Events (one-way, browser auto-reconnects). State is pushed to all connected clients on every player status change (within 200ms poll interval).
 
 ## Invariants (don't break these)

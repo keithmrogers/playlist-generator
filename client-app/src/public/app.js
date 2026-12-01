@@ -154,14 +154,81 @@ function flashError(name) {
   btn.addEventListener('animationend', () => btn.classList.remove('error'), { once: true });
 }
 
+// --- Local playback (this device plays the audio) ---
+
+async function loadLocalStream(name) {
+  localAudio.src = `/stream/${encodeURIComponent(name)}`;
+  try {
+    await localAudio.play();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function localNextTrack() {
+  await fetch('/skip?local=1', { method: 'POST' });
+  if (activePlaylistName) await loadLocalStream(activePlaylistName);
+}
+
+// Auto-advance when a song ends. Reusing the same <audio> element means iPhone
+// Safari lets the next song start without another tap.
+localAudio.addEventListener('ended', () => {
+  if (activeMode === 'local') localNextTrack();
+});
+
+// A song that can't be found or streamed: move on, but stop after a few failures
+// in a row so a dead connection doesn't spin through the whole playlist.
+const MAX_LOCAL_FAILURES = 3;
+let localFailures = 0;
+localAudio.addEventListener('playing', () => { localFailures = 0; });
+localAudio.addEventListener('error', () => {
+  if (activeMode !== 'local' || localStreamName() === null) return; // e.g. src cleared on disconnect
+  if (++localFailures > MAX_LOCAL_FAILURES) return;
+  localNextTrack();
+});
+
+// Keep the pause button right when playback is paused or resumed elsewhere
+// (lock screen, Control Center, headphones).
+localAudio.addEventListener('play', () => {
+  if (activeMode !== 'local') return;
+  paused = false;
+  btnPauseResume.textContent = '⏸';
+});
+localAudio.addEventListener('pause', () => {
+  if (activeMode !== 'local' || localAudio.ended) return;
+  paused = true;
+  btnPauseResume.textContent = '▶';
+});
+
+// Lock-screen / Control Center controls and now-playing info
+if ('mediaSession' in navigator) {
+  const handlers = {
+    play: () => localAudio.play(),
+    pause: () => localAudio.pause(),
+    nexttrack: () => { if (activeMode === 'local') localNextTrack(); },
+  };
+  for (const [action, handler] of Object.entries(handlers)) {
+    try { navigator.mediaSession.setActionHandler(action, handler); } catch { /* unsupported action */ }
+  }
+}
+
+function updateMediaSession(state) {
+  if (!('mediaSession' in navigator) || activeMode !== 'local' || typeof MediaMetadata === 'undefined') return;
+  const track = state.track;
+  navigator.mediaSession.metadata = track
+    ? new MediaMetadata({
+        title: track.name,
+        artist: (track.artists ?? []).join(', '),
+        album: state.playlistName ?? 'Soundboard',
+      })
+    : null;
+}
+
 async function playPlaylist(name) {
   if (activeMode === 'local') {
-    localAudio.src = `/stream/${encodeURIComponent(name)}`;
-    try {
-      await localAudio.play();
-    } catch {
-      flashError(name);
-    }
+    localFailures = 0;
+    if (!(await loadLocalStream(name))) flashError(name);
   } else {
     const res = await fetch(`/play/${encodeURIComponent(name)}`, { method: 'POST' });
     if (!res.ok) flashError(name);
@@ -192,13 +259,12 @@ async function loadMoodButtons() {
 
 btnPauseResume.addEventListener('click', async () => {
   if (activeMode === 'local') {
-    if (paused) {
-      await localAudio.play();
+    // The play/pause listeners update the button
+    if (localAudio.paused) {
+      try { await localAudio.play(); } catch { /* ignore */ }
     } else {
       localAudio.pause();
     }
-    paused = !paused;
-    btnPauseResume.textContent = paused ? '▶' : '⏸';
   } else {
     if (paused) {
       await fetch('/resume', { method: 'POST' });
@@ -210,11 +276,8 @@ btnPauseResume.addEventListener('click', async () => {
 
 btnSkip.addEventListener('click', async () => {
   if (activeMode === 'local') {
-    await fetch('/skip?local=1', { method: 'POST' });
-    if (activePlaylistName) {
-      localAudio.src = `/stream/${encodeURIComponent(activePlaylistName)}`;
-      try { await localAudio.play(); } catch { /* ignore */ }
-    }
+    localFailures = 0;
+    await localNextTrack();
   } else {
     await fetch('/skip', { method: 'POST' });
   }
@@ -240,10 +303,7 @@ btnRemove.addEventListener('click', async () => {
       return;
     }
     // Local mode: the server moved to the next track; reload the stream like skip does.
-    if (activeMode === 'local') {
-      localAudio.src = `/stream/${encodeURIComponent(playlistName)}`;
-      try { await localAudio.play(); } catch { /* ignore */ }
-    }
+    if (activeMode === 'local') await loadLocalStream(playlistName);
   } finally {
     btnRemove.disabled = false;
   }
@@ -333,6 +393,7 @@ function updateUI(state) {
   btnRemove.hidden = !state.track;
   btnThumbsUp.hidden = !state.track;
   thumbsCount.textContent = String(state.track?.thumbsUp ?? 0);
+  updateMediaSession(state);
 }
 
 // --- Init ---
