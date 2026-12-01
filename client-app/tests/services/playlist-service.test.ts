@@ -89,4 +89,30 @@ describe('PlaylistService', () => {
       expect(playlist).toEqual(testPlaylist);
     });
   });
+
+  describe('removeTrack', () => {
+    it('removes the matching track and rewrites the same file', async () => {
+      mockFs.readFile.mockResolvedValue(JSON.stringify({ ...testPlaylist, tags: ['calm'] }) as never);
+      mockFs.writeFile.mockResolvedValue(undefined as never);
+
+      const updated = await playlistService.removeTrack('test-playlist.json', { name: 'Song 1', artists: ['Artist 1'] });
+
+      const expected = { ...testPlaylist, tags: ['calm'], tracks: [testPlaylist.tracks[1]] };
+      expect(updated).toEqual(expected);
+      expect(mockFs.writeFile).toHaveBeenCalledWith(
+        join(mockPlaylistsDir, 'test-playlist.json'),
+        JSON.stringify(expected, null, 2)
+      );
+    });
+
+    it('returns null and does not write when no track matches', async () => {
+      mockFs.readFile.mockResolvedValue(JSON.stringify(testPlaylist) as never);
+
+      // Same name, different artists: not a match
+      const updated = await playlistService.removeTrack('test-playlist.json', { name: 'Song 1', artists: ['Someone Else'] });
+
+      expect(updated).toBeNull();
+      expect(mockFs.writeFile).not.toHaveBeenCalled();
+    });
+  });
 });

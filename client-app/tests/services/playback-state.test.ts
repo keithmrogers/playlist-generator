@@ -120,6 +120,75 @@ describe('PlaybackState — local mode methods', () => {
     });
   });
 
+  describe('removeTrack', () => {
+    let state: any;
+    const queue = () => {
+      const s = state.getState();
+      return { index: s.trackIndex, total: s.totalTracks, current: s.track?.name };
+    };
+
+    beforeEach(async () => {
+      state = new PlaybackState(mockDiscord as any);
+      await state.loadLocalMode({ ...testPlaylist, tracks: [...testPlaylist.tracks] });
+    });
+    afterEach(() => state.destroy());
+
+    it('returns false for a track not in the queue', () => {
+      expect(state.removeTrack({ name: 'Track A', artists: ['Wrong Artist'] })).toBe(false);
+      expect(queue().total).toBe(3);
+    });
+
+    it('keeps the same current track when an earlier track is removed', () => {
+      state.skipLocalMode(); // index 0 -> 1, so index 0 is an earlier track
+      const before = queue();
+      const removed = state.tracks[0];
+
+      state.removeTrack(removed, { local: true });
+
+      expect(queue()).toEqual({ index: before.index - 1, total: 2, current: before.current });
+    });
+
+    it('keeps the same current track when a later track is removed', () => {
+      const before = queue();
+      const later = state.tracks[before.index + 1];
+
+      state.removeTrack(later, { local: true });
+
+      expect(queue()).toEqual({ index: before.index, total: 2, current: before.current });
+    });
+
+    it('in local mode, moves to the next track without touching Discord', () => {
+      const next = state.tracks[1].name;
+      const current = state.tracks[0];
+
+      expect(state.removeTrack(current, { local: true })).toBe(true);
+
+      expect(queue()).toEqual({ index: 0, total: 2, current: next });
+      expect(mockDiscord.stop).not.toHaveBeenCalled();
+    });
+
+    it('wraps to the first track when the last track is current and removed', () => {
+      const first = state.tracks[0].name;
+      state.skipLocalMode();
+      state.skipLocalMode();
+
+      state.removeTrack(state.tracks[2], { local: true });
+
+      expect(queue()).toEqual({ index: 0, total: 2, current: first });
+    });
+
+    it('in Discord mode, cuts the current audio and does not double-advance', () => {
+      const current = state.tracks[0];
+      const next = state.tracks[1].name;
+      mockDiscord.getPlayerStatus.mockReturnValue('playing' as never);
+      (state as any).prevPlayerStatus = 'playing';
+
+      state.removeTrack(current);
+
+      expect(mockDiscord.stop).toHaveBeenCalledTimes(1);
+      // prevPlayerStatus reset before stop(), so a forced Playing->Idle isn't read as a track end
+      expect((state as any).prevPlayerStatus).toBeUndefined();
+      expect(queue()).toEqual({ index: 0, total: 2, current: next });
   describe('loading state (Discord mode)', () => {
     it('broadcasts loading: true while the track search is in flight', async () => {
       mockDiscord.isVoiceReady.mockReturnValue(true);
