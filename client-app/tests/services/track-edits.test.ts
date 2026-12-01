@@ -81,9 +81,80 @@ describe('TrackEditsStore', () => {
 
     expect(await store.addThumbsUp('Combat', battle)).toBe(1);
   });
+
+  describe('moveTrack', () => {
+    const triumphant = { name: 'Triumphant', tracks: [{ name: 'Victory', artists: ['D'] }] };
+    const battleFull = { ...battle, uri: 'spotify:track:1', thumbsUp: 5 };
+
+    it('hides the song in the source and appends it to the target, without its old thumbs-ups', async () => {
+      await new TrackEditsStore(file).moveTrack('Combat', 'Triumphant', battleFull);
+
+      const restarted = new TrackEditsStore(file);
+      expect((await restarted.apply(combat)).tracks).toEqual([combat.tracks[1]]);
+      expect((await restarted.apply(triumphant)).tracks).toEqual([
+        triumphant.tracks[0],
+        { name: 'Battle Theme', artists: ['A'], uri: 'spotify:track:1' },
+      ]);
+    });
+
+    it('moving a song back restores it in the original playlist', async () => {
+      const store = new TrackEditsStore(file);
+      await store.moveTrack('Combat', 'Triumphant', battle);
+      await store.moveTrack('Triumphant', 'Combat', battle);
+
+      expect((await store.apply(combat)).tracks).toEqual(combat.tracks);
+      expect((await store.apply(triumphant)).tracks).toEqual(triumphant.tracks);
+    });
+
+    it('does not duplicate a song the target playlist already has', async () => {
+      const store = new TrackEditsStore(file);
+      await store.moveTrack('Tavern', 'Combat', battle);
+
+      expect((await store.apply(combat)).tracks).toEqual(combat.tracks);
+    });
+
+    it('works with an edits file written before moves existed (no "added" list)', async () => {
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, JSON.stringify({
+        version: 1,
+        playlists: { Combat: { removed: [], thumbsUp: [{ ...battle, count: 3 }] } },
+      }));
+
+      const store = new TrackEditsStore(file);
+      expect((await store.apply(combat)).tracks[0]).toEqual({ ...battle, thumbsUp: 3 });
+      await store.moveTrack('Combat', 'Triumphant', battle);
+      expect((await store.apply(triumphant)).tracks.map(t => t.name)).toEqual(['Victory', 'Battle Theme']);
+    });
+  });
 });
 
 describe('PlaylistService + TrackEditsStore', () => {
+  it('moveTrack moves a song between playlists without writing either file', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'playlists-'));
+    try {
+      const playlistsDir = path.join(dir, 'playlists');
+      await fs.mkdir(playlistsDir);
+      const triumphant = { name: 'Triumphant', tracks: [{ name: 'Victory', artists: ['D'] }] };
+      await fs.writeFile(path.join(playlistsDir, 'combat.json'), JSON.stringify(combat));
+      await fs.writeFile(path.join(playlistsDir, 'triumphant.json'), JSON.stringify(triumphant));
+      const service = new PlaylistService(playlistsDir, new TrackEditsStore(path.join(dir, 'data', 'track-edits.json')));
+
+      const moved = await service.moveTrack('combat.json', 'triumphant.json', battle);
+
+      expect(moved.from.tracks.map((t: any) => t.name)).toEqual(['War Drums']);
+      expect(moved.to.tracks.map((t: any) => t.name)).toEqual(['Victory', 'Battle Theme']);
+      expect(moved.track).toEqual(battle);
+      expect(await fs.readFile(path.join(playlistsDir, 'combat.json'), 'utf-8')).toBe(JSON.stringify(combat));
+      expect(await fs.readFile(path.join(playlistsDir, 'triumphant.json'), 'utf-8')).toBe(JSON.stringify(triumphant));
+      expect((await service.loadPlaylist('triumphant.json')).tracks.map(t => t.name)).toEqual(['Victory', 'Battle Theme']);
+
+      expect(await service.moveTrack('combat.json', 'triumphant.json', { name: 'Nope', artists: [] })).toBeNull();
+      await expect(service.moveTrack('combat.json', 'combat.json', battle)).rejects.toThrow('same');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('never writes to the playlist file', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'playlists-'));
     try {

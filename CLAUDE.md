@@ -45,7 +45,7 @@ This is a TypeScript/Node.js HTTP server that streams ambient D&D music playlist
 **Data flow:**
 1. On startup, `DiscordService` connects to the configured voice channel and holds that connection for the lifetime of the process.
 2. `PlaybackState` (`src/playback-state.ts`) owns the active playlist, shuffled track queue, current index, and SSE broadcaster. It polls `DiscordService.getPlayerStatus()` every 200ms; a Playing→Idle transition triggers auto-advance to the next track.
-3. Express serves REST endpoints (`/playlists`, `/play/:name`, `/pause`, `/resume`, `/skip`, and `DELETE /playlists/:name/tracks`, which permanently removes a track from the playlist file and the live queue; `POST /playlists/:name/tracks/thumbs-up`, which adds one to a track's `thumbsUp` count in the playlist file) and an SSE stream (`/status`) for real-time now-playing updates.
+3. Express serves REST endpoints (`/playlists`, `/play/:name`, `/pause`, `/resume`, `/skip`, and the song edits `DELETE /playlists/:name/tracks` (remove a song), `POST /playlists/:name/tracks/move` (move a song to another mood) and `POST /playlists/:name/tracks/thumbs-up` (add one to its count), all recorded in the edits store and reflected in the live queue) and an SSE stream (`/status`) for real-time now-playing updates.
 4. Static files in `src/public/` (HTML/CSS/JS) are served at `/`. The frontend connects to `/status` via `EventSource` and updates the UI without polling.
 5. When a mood button is tapped: `POST /play/:name` → `PlaybackState.load()` stops current audio immediately, shuffles the new playlist, and starts track 0. `YouTubeService` searches YouTube and spawns a `yt-dlp` subprocess to stream audio; `DiscordService.playNow()` starts the audio player without blocking.
 
@@ -106,4 +106,4 @@ Each JSON file in `PLAYLIST_FOLDER` must have a `name` field (used as the mood b
 }
 ```
 
-Edits made from the soundboard (removed songs and thumbs-up counts) are stored in `DATA_FOLDER/track-edits.json`, keyed by playlist `name`, and applied whenever a playlist is loaded (`TrackEditsStore`, `src/services/track-edits.ts`). Re-copying playlist files keeps them. An optional `thumbsUp` number on a track in a playlist file seeds that song's count.
+Edits made from the soundboard (removed songs, songs moved to another mood, and thumbs-up counts) are stored in `DATA_FOLDER/track-edits.json`, keyed by playlist `name`, and applied whenever a playlist is loaded (`TrackEditsStore`, `src/services/track-edits.ts`). A moved song is hidden in its old playlist and appended to the new one, starting with no thumbs-ups there. Re-copying playlist files keeps edits. An optional `thumbsUp` number on a track in a playlist file seeds that song's count.

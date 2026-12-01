@@ -6,6 +6,11 @@ const bufferingBadge  = document.getElementById('buffering-badge');
 const btnPauseResume  = document.getElementById('btn-pause-resume');
 const btnSkip         = document.getElementById('btn-skip');
 const btnRemove       = document.getElementById('btn-remove');
+const btnMove         = document.getElementById('btn-move');
+const moveDialog      = document.getElementById('move-dialog');
+const moveSong        = document.getElementById('move-song');
+const moveTargets     = document.getElementById('move-targets');
+const moveCancel      = document.getElementById('move-cancel');
 const btnThumbsUp     = document.getElementById('btn-thumbs-up');
 const thumbsCount     = document.getElementById('thumbs-count');
 const localAudio      = document.getElementById('local-audio');
@@ -16,6 +21,7 @@ let activeMode = null;
 let paused = false;
 let activePlaylistName = null;
 let lastState = null;
+let moodNames = [];
 
 // --- Buffering timer ---
 
@@ -240,6 +246,7 @@ async function loadMoodButtons() {
     const res = await fetch('/playlists');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const list = await res.json();
+    moodNames = list.map(({ name }) => name);
     moodGrid.replaceChildren(...list.map(({ name }) => {
       const btn = document.createElement('button');
       btn.className = 'mood-btn';
@@ -287,7 +294,7 @@ btnRemove.addEventListener('click', async () => {
   const track = lastState?.track;
   const playlistName = activePlaylistName;
   if (!track || !playlistName) return;
-  if (!confirm(`Remove "${track.name}" from ${playlistName}? This edits the playlist file.`)) return;
+  if (!confirm(`Remove "${track.name}" from ${playlistName}?`)) return;
 
   btnRemove.disabled = true;
   try {
@@ -307,6 +314,64 @@ btnRemove.addEventListener('click', async () => {
   } finally {
     btnRemove.disabled = false;
   }
+});
+
+// --- Move a song to another mood ---
+
+async function moveCurrentSong(target) {
+  const track = lastState?.track;
+  const playlistName = activePlaylistName;
+  if (!track || !playlistName) return;
+
+  btnMove.disabled = true;
+  try {
+    const local = activeMode === 'local' ? '?local=1' : '';
+    const res = await fetch(`/playlists/${encodeURIComponent(playlistName)}/tracks/move${local}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: track.name, artists: track.artists ?? [], to: target }),
+    });
+    if (!res.ok) {
+      const { error } = await res.json().catch(() => ({}));
+      alert(error ?? `Couldn't move the song (HTTP ${res.status})`);
+      return;
+    }
+    // It was the current song, so the server moved on; in local mode reload the stream.
+    if (activeMode === 'local') await loadLocalStream(playlistName);
+  } finally {
+    btnMove.disabled = false;
+  }
+}
+
+btnMove.addEventListener('click', () => {
+  const track = lastState?.track;
+  if (!track || !activePlaylistName) return;
+  const artists = (track.artists ?? []).join(', ');
+  moveSong.textContent = artists ? `"${track.name}" by ${artists}` : `"${track.name}"`;
+  moveTargets.replaceChildren(...moodNames
+    .filter(name => name !== activePlaylistName)
+    .map(name => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'move-target';
+      btn.textContent = name;
+      btn.addEventListener('click', () => {
+        moveDialog.close();
+        moveCurrentSong(name);
+      });
+      return btn;
+    }));
+  moveDialog.showModal();
+});
+
+moveCancel.addEventListener('click', () => moveDialog.close());
+// Tapping the dimmed area outside the sheet closes it. (Taps on the sheet's own
+// padding also target the dialog, so check the position, not just the target.)
+moveDialog.addEventListener('click', (e) => {
+  if (e.target !== moveDialog) return;
+  const r = moveDialog.getBoundingClientRect();
+  const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+  if (!inside) moveDialog.close();
 });
 
 // Every tap counts. Requests are sent one at a time so the count only ever moves forward.
@@ -362,6 +427,7 @@ function updateUI(state) {
     btnPauseResume.hidden = true;
     btnSkip.hidden = true;
     btnRemove.hidden = true;
+    btnMove.hidden = true;
     btnThumbsUp.hidden = true;
     applyBuffering();
     return;
@@ -391,6 +457,7 @@ function updateUI(state) {
   btnPauseResume.hidden = false;
   btnSkip.hidden = false;
   btnRemove.hidden = !state.track;
+  btnMove.hidden = !state.track || moodNames.length < 2;
   btnThumbsUp.hidden = !state.track;
   thumbsCount.textContent = String(state.track?.thumbsUp ?? 0);
   updateMediaSession(state);

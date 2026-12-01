@@ -171,6 +171,51 @@ app.delete('/playlists/:name/tracks', async (req, res) => {
   }
 });
 
+// Move a track to another playlist (e.g. a song in the wrong mood).
+// Body: { name, artists, to }. ?local=1 as for removing.
+app.post('/playlists/:name/tracks/move', async (req, res) => {
+  const { name, artists, to } = req.body ?? {};
+  if (
+    typeof name !== 'string' || !Array.isArray(artists) || !artists.every(a => typeof a === 'string') ||
+    typeof to !== 'string'
+  ) {
+    res.status(400).json({ error: 'Body must be { name: string, artists: string[], to: string }' });
+    return;
+  }
+  if (to === req.params['name']) {
+    res.status(400).json({ error: 'The song is already in that playlist' });
+    return;
+  }
+
+  const source = await findPlaylistFile(req.params['name']!);
+  if (!source) {
+    res.status(404).json({ error: `Playlist "${req.params['name']}" not found` });
+    return;
+  }
+  const target = await findPlaylistFile(to);
+  if (!target) {
+    res.status(404).json({ error: `Playlist "${to}" not found` });
+    return;
+  }
+
+  try {
+    const moved = await playlists.moveTrack(source.file, target.file, { name, artists });
+    if (!moved) {
+      res.status(404).json({ error: `Track "${name}" not found in "${source.playlist.name}"` });
+      return;
+    }
+    const active = playback.getState().playlistName;
+    if (active === moved.from.name) {
+      playback.removeTrack({ name, artists }, { local: req.query['local'] === '1' });
+    } else if (active === moved.to.name) {
+      playback.addTrack(moved.track);
+    }
+    res.json({ ok: true, from: moved.from.name, to: moved.to.name, trackCount: moved.from.tracks.length });
+  } catch (err: any) {
+    res.status(500).json({ error: String(err.message ?? err) });
+  }
+});
+
 // Add a thumbs-up to a track (every call counts). Body: { name, artists }.
 app.post('/playlists/:name/tracks/thumbs-up', async (req, res) => {
   const { name, artists } = req.body ?? {};

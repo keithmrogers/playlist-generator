@@ -45,8 +45,9 @@ export function isSameTrack(a: Pick<Track, 'name' | 'artists'>, b: Pick<Track, '
 export class PlaylistService {
   private playlistsDir: string;
   private edits?: TrackEditsStore;
-  /** Tail of the pending read-check-edit chain for each playlist file. */
-  private fileLocks = new Map<string, Promise<unknown>>();
+  /** Tail of the pending read-check-edit chain. One chain for all edits, so a
+   *  move (which touches two playlists) can't deadlock with another edit. */
+  private editLock: Promise<unknown> = Promise.resolve();
 
   /**
    * Playlist files are only ever read. Soundboard edits (removed songs, thumbs-up
@@ -63,17 +64,12 @@ export class PlaylistService {
   }
 
   /**
-   * Run a read-check-edit for one playlist after any earlier ones finish, so
-   * rapid taps (e.g. several thumbs-ups in a row) can't overwrite each other.
+   * Run a read-check-edit after any earlier ones finish, so rapid taps (e.g.
+   * several thumbs-ups in a row) can't overwrite each other.
    */
-  private withFileLock<T>(fileName: string, fn: () => Promise<T>): Promise<T> {
-    const previous = this.fileLocks.get(fileName) ?? Promise.resolve();
-    const run = previous.catch(() => {}).then(fn);
-    const tail = run.catch(() => {});
-    this.fileLocks.set(fileName, tail);
-    tail.then(() => {
-      if (this.fileLocks.get(fileName) === tail) this.fileLocks.delete(fileName);
-    });
+  private withEditLock<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.editLock.catch(() => {}).then(fn);
+    this.editLock = run.catch(() => {});
     return run;
   }
 
@@ -115,7 +111,7 @@ export class PlaylistService {
    */
   async removeTrack(fileName: string, track: Pick<Track, 'name' | 'artists'>): Promise<Playlist | null> {
     const edits = this.requireEdits();
-    return this.withFileLock(fileName, async () => {
+    return this.withEditLock(async () => {
       const playlist = await this.loadPlaylist(fileName);
       const index = playlist.tracks.findIndex(t => isSameTrack(t, track));
       if (index === -1) return null;
@@ -133,12 +129,36 @@ export class PlaylistService {
    */
   async thumbsUpTrack(fileName: string, track: Pick<Track, 'name' | 'artists'>): Promise<number | null> {
     const edits = this.requireEdits();
-    return this.withFileLock(fileName, async () => {
+    return this.withEditLock(async () => {
       const playlist = await this.loadPlaylist(fileName);
       const match = playlist.tracks.find(t => isSameTrack(t, track));
       if (!match) return null;
 
       return edits.addThumbsUp(playlist.name, track, match.thumbsUp ?? 0);
+    });
+  }
+
+  /**
+   * Move the first track matching `track` from the playlist in `fromFile` to the
+   * one in `toFile`, recorded in the edits store (no playlist file is written).
+   * Returns both updated playlists and the moved track, or null when no track matched.
+   */
+  async moveTrack(
+    fromFile: string,
+    toFile: string,
+    track: Pick<Track, 'name' | 'artists'>
+  ): Promise<{ from: Playlist; to: Playlist; track: Track } | null> {
+    const edits = this.requireEdits();
+    return this.withEditLock(async () => {
+      const from = await this.loadPlaylist(fromFile);
+      const to = await this.loadPlaylist(toFile);
+      if (from.name === to.name) throw new Error('Source and target playlist are the same');
+      const index = from.tracks.findIndex(t => isSameTrack(t, track));
+      if (index === -1) return null;
+
+      const [moved] = from.tracks.splice(index, 1);
+      await edits.moveTrack(from.name, to.name, moved!);
+      return { from, to: await this.loadPlaylist(toFile), track: moved! };
     });
   }
 }

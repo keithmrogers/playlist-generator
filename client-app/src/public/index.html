@@ -39,8 +39,11 @@
   </main>
 
   <footer id="now-playing">
-    <!-- Kept apart from the playback controls so it isn't hit by accident; still asks to confirm -->
-    <button id="btn-remove" class="control-btn remove-btn" title="Remove this song from the playlist" aria-label="Remove this song from the playlist" hidden>🗑</button>
+    <!-- Song edits, kept apart from the playback controls so they aren't hit by accident -->
+    <div class="edit-actions">
+      <button id="btn-remove" class="control-btn remove-btn" title="Remove this song from the playlist" aria-label="Remove this song from the playlist" hidden>🗑</button>
+      <button id="btn-move" class="control-btn move-btn" title="Move this song to another mood" aria-label="Move this song to another mood" hidden>↪</button>
+    </div>
     <div class="now-playing-info">
       <div class="now-playing-label" id="now-playing-label">No playlist selected</div>
       <div class="now-playing-track" id="now-playing-track"></div>
@@ -52,6 +55,13 @@
       <button id="btn-skip" class="control-btn" hidden>⏭</button>
     </div>
   </footer>
+
+  <dialog id="move-dialog" class="move-dialog" aria-labelledby="move-title">
+    <h2 id="move-title" class="move-title">Move to…</h2>
+    <p id="move-song" class="move-song"></p>
+    <div id="move-targets" class="move-targets"></div>
+    <button id="move-cancel" class="move-cancel" type="button">Cancel</button>
+  </dialog>
 
   <audio id="local-audio"></audio>
   <script src="app.js"></script>

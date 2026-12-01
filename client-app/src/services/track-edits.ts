@@ -7,6 +7,8 @@ type TrackKey = Pick<Track, 'name' | 'artists'>;
 interface PlaylistEdits {
   /** Songs removed from this playlist; hidden whenever it's loaded */
   removed: TrackKey[];
+  /** Songs moved into this playlist from another one; appended whenever it's loaded */
+  added?: Track[];
   /** Thumbs-up counts for songs that fit this playlist's mood */
   thumbsUp: Array<TrackKey & { count: number }>;
 }
@@ -76,27 +78,58 @@ export class TrackEditsStore {
     return write;
   }
 
-  /** The playlist with removed songs filtered out and stored thumbs-up counts applied. */
+  /**
+   * The playlist with removed songs filtered out, songs moved in appended, and
+   * stored thumbs-up counts applied.
+   */
   async apply(playlist: Playlist): Promise<Playlist> {
     const data = await this.load();
     const edits = data.playlists[playlist.name];
     if (!edits) return playlist;
+    const kept = playlist.tracks.filter(t => !edits.removed.some(r => sameTrack(r, t)));
+    const movedIn = (edits.added ?? []).filter(
+      a => !kept.some(t => sameTrack(t, a)) && !edits.removed.some(r => sameTrack(r, a))
+    );
     return {
       ...playlist,
-      tracks: playlist.tracks
-        .filter(t => !edits.removed.some(r => sameTrack(r, t)))
-        .map(t => {
-          const stored = edits.thumbsUp.find(e => sameTrack(e, t));
-          return stored ? { ...t, thumbsUp: stored.count } : t;
-        }),
+      tracks: [...kept, ...movedIn].map(t => {
+        const stored = edits.thumbsUp.find(e => sameTrack(e, t));
+        return stored ? { ...t, thumbsUp: stored.count } : t;
+      }),
     };
   }
 
-  async removeTrack(playlistName: string, track: TrackKey): Promise<void> {
-    const edits = await this.editsFor(playlistName);
+  private markRemoved(edits: PlaylistEdits, track: TrackKey): void {
+    edits.added = (edits.added ?? []).filter(a => !sameTrack(a, track));
     if (!edits.removed.some(r => sameTrack(r, track))) {
       edits.removed.push({ name: track.name, artists: [...track.artists] });
     }
+  }
+
+  private markAdded(edits: PlaylistEdits, track: Track): void {
+    edits.removed = edits.removed.filter(r => !sameTrack(r, track));
+    edits.added ??= [];
+    if (!edits.added.some(a => sameTrack(a, track))) {
+      // Thumbs-ups belong to the old mood, so the song starts fresh here
+      const { thumbsUp: _ignored, ...rest } = track;
+      edits.added.push({ ...rest, artists: [...track.artists] });
+    }
+  }
+
+  async removeTrack(playlistName: string, track: TrackKey): Promise<void> {
+    this.markRemoved(await this.editsFor(playlistName), track);
+    await this.persist();
+  }
+
+  /**
+   * Move a song from one playlist to another, saved as a single write. Moving it
+   * back later restores it in the original playlist (its removal there is cleared).
+   */
+  async moveTrack(fromPlaylist: string, toPlaylist: string, track: Track): Promise<void> {
+    const from = await this.editsFor(fromPlaylist);
+    const to = await this.editsFor(toPlaylist);
+    this.markRemoved(from, track);
+    this.markAdded(to, track);
     await this.persist();
   }
 
