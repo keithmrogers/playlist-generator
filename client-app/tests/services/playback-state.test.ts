@@ -205,4 +205,28 @@ describe('PlaybackState — local mode methods', () => {
       mockDiscord.isVoiceReady.mockReturnValue(false);
     });
   });
+
+  describe('setThumbsUp', () => {
+    it('puts the count on the queued track and broadcasts it', async () => {
+      const state = new PlaybackState(mockDiscord as any);
+      await state.loadLocalMode({ ...testPlaylist, tracks: testPlaylist.tracks.map(t => ({ ...t })) });
+      const current = state.getState().track;
+      const broadcasts: any[] = [];
+      state.addSSEClient({ write: (d: string) => broadcasts.push(JSON.parse(d.replace('data: ', ''))) } as any);
+
+      expect(state.setThumbsUp(current, 4)).toBe(true);
+
+      expect(state.getState().track.thumbsUp).toBe(4);
+      expect(broadcasts[broadcasts.length - 1].track.thumbsUp).toBe(4);
+      state.destroy();
+    });
+
+    it('returns false for a track not in the queue', async () => {
+      const state = new PlaybackState(mockDiscord as any);
+      await state.loadLocalMode({ ...testPlaylist, tracks: testPlaylist.tracks.map(t => ({ ...t })) });
+
+      expect(state.setThumbsUp({ name: 'Nope', artists: [] }, 1)).toBe(false);
+      state.destroy();
+    });
+  });
 });

@@ -115,4 +115,57 @@ describe('PlaylistService', () => {
       expect(mockFs.writeFile).not.toHaveBeenCalled();
     });
   });
+
+  describe('thumbsUpTrack', () => {
+    // In-memory file so reads see earlier writes
+    let fileContents: string;
+    beforeEach(() => {
+      fileContents = JSON.stringify(testPlaylist);
+      mockFs.readFile.mockImplementation((async () => {
+        await new Promise(r => setImmediate(r)); // let concurrent calls interleave
+        return fileContents;
+      }) as never);
+      mockFs.writeFile.mockImplementation((async (_path: string, data: string) => {
+        await new Promise(r => setImmediate(r)); // other reads can land before this write
+        fileContents = data;
+      }) as never);
+    });
+    const saved = () => JSON.parse(fileContents);
+
+    it('starts a song at 1 and writes it to the same file', async () => {
+      const count = await playlistService.thumbsUpTrack('test-playlist.json', { name: 'Song 2', artists: ['Artist 2'] });
+
+      expect(count).toBe(1);
+      expect(mockFs.writeFile).toHaveBeenCalledWith(join(mockPlaylistsDir, 'test-playlist.json'), expect.any(String));
+      expect(saved().tracks[1].thumbsUp).toBe(1);
+      expect(saved().tracks[0].thumbsUp).toBeUndefined();
+    });
+
+    it('counts every thumbs-up, including repeats of the same song', async () => {
+      const song = { name: 'Song 1', artists: ['Artist 1'] };
+      await playlistService.thumbsUpTrack('test-playlist.json', song);
+      await playlistService.thumbsUpTrack('test-playlist.json', song);
+      const count = await playlistService.thumbsUpTrack('test-playlist.json', song);
+
+      expect(count).toBe(3);
+      expect(saved().tracks[0].thumbsUp).toBe(3);
+    });
+
+    it('does not lose counts when taps arrive at the same time', async () => {
+      const song = { name: 'Song 1', artists: ['Artist 1'] };
+      const counts = await Promise.all(
+        Array.from({ length: 5 }, () => playlistService.thumbsUpTrack('test-playlist.json', song))
+      );
+
+      expect(counts).toEqual([1, 2, 3, 4, 5]);
+      expect(saved().tracks[0].thumbsUp).toBe(5);
+    });
+
+    it('returns null and does not write when no track matches', async () => {
+      const count = await playlistService.thumbsUpTrack('test-playlist.json', { name: 'Nope', artists: [] });
+
+      expect(count).toBeNull();
+      expect(mockFs.writeFile).not.toHaveBeenCalled();
+    });
+  });
 });

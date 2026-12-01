@@ -6,6 +6,8 @@ const bufferingBadge  = document.getElementById('buffering-badge');
 const btnPauseResume  = document.getElementById('btn-pause-resume');
 const btnSkip         = document.getElementById('btn-skip');
 const btnRemove       = document.getElementById('btn-remove');
+const btnThumbsUp     = document.getElementById('btn-thumbs-up');
+const thumbsCount     = document.getElementById('thumbs-count');
 const localAudio      = document.getElementById('local-audio');
 const moodGrid        = document.getElementById('mood-grid');
 
@@ -247,6 +249,37 @@ btnRemove.addEventListener('click', async () => {
   }
 });
 
+// Every tap counts. Requests are sent one at a time so the count only ever moves forward.
+let thumbsChain = Promise.resolve();
+
+btnThumbsUp.addEventListener('click', () => {
+  const track = lastState?.track;
+  const playlistName = activePlaylistName;
+  if (!track || !playlistName) return;
+
+  btnThumbsUp.classList.remove('bumped');
+  void btnThumbsUp.offsetWidth;
+  btnThumbsUp.classList.add('bumped');
+
+  thumbsChain = thumbsChain.then(async () => {
+    try {
+      const res = await fetch(`/playlists/${encodeURIComponent(playlistName)}/tracks/thumbs-up`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: track.name, artists: track.artists ?? [] }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const { thumbsUp } = await res.json();
+      // Only show it if that song is still the one on screen
+      if (lastState?.track?.name === track.name && activePlaylistName === playlistName) {
+        thumbsCount.textContent = String(thumbsUp);
+      }
+    } catch (err) {
+      console.error('Thumbs-up failed', err);
+    }
+  });
+});
+
 // --- SSE status updates ---
 
 function connectSSE() {
@@ -269,6 +302,7 @@ function updateUI(state) {
     btnPauseResume.hidden = true;
     btnSkip.hidden = true;
     btnRemove.hidden = true;
+    btnThumbsUp.hidden = true;
     stopBufferingTimer();
     setLoadingButton(null);
     applyBuffering();
@@ -299,6 +333,8 @@ function updateUI(state) {
   btnPauseResume.hidden = false;
   btnSkip.hidden = false;
   btnRemove.hidden = !state.track;
+  btnThumbsUp.hidden = !state.track;
+  thumbsCount.textContent = String(state.track?.thumbsUp ?? 0);
 }
 
 // --- Init ---
