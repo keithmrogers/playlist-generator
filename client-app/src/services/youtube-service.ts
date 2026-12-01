@@ -38,7 +38,7 @@ function killProcess(proc: ChildProcess): void {
   setTimeout(() => { if (running()) proc.kill('SIGKILL'); }, 500);
 }
 
-/** A running yt-dlp → ffmpeg pipeline. `cancel` stops only this pipeline. */
+/** A running yt-dlp (→ ffmpeg) pipeline. `cancel` stops only this pipeline. */
 export interface AudioStreamHandle {
   stream: Readable;
   cancel(): void;
@@ -50,9 +50,9 @@ export interface YouTubeVideo {
   url: string;
 }
 
+export type AudioFormat = 'webm' | 'mp3';
+
 export class YouTubeService {
-  private currentProcess?: ChildProcess;
-  private currentMp3?: AudioStreamHandle;
   private cache?: YouTubeCache;
 
   constructor(cache?: YouTubeCache) {
@@ -137,77 +137,50 @@ export class YouTubeService {
     ];
   }
 
-  async getAudioStream(url: string): Promise<Readable> {
-    // Spawn yt-dlp directly for continuous audio streaming
-    const proc = spawn(YTDLP_BIN, this.ytdlpStreamArgs(url), { stdio: ['ignore', 'pipe', 'pipe'] });
-    this.currentProcess = proc;
-    // Suppress errors on subprocess and its stderr
-    proc.on('error', () => {});
-    proc.stderr.on('error', () => {});
-    proc.on('close', () => { this.currentProcess = undefined; });
-    const stream = proc.stdout;
-    if (!stream) {
-      throw new Error('Failed to create audio stream');
-    }
-    // Suppress stream errors (e.g., broken pipe) after cancellation
-    stream.on('error', () => {});
-    return stream;
-  }
-
   /**
-   * Stream a video's audio as MP3 for the browser (local mode): yt-dlp's audio is
-   * piped through ffmpeg. A plain MP3 stream plays in every browser, including
-   * iPhone Safari, which is unreliable with WebM/Opus and with unseekable media.
+   * Start streaming a video's audio.
+   * - `webm`: yt-dlp's audio as-is, for Discord (demuxProbe reads WebM/Opus).
+   * - `mp3`: yt-dlp piped through ffmpeg, for the browser. A plain MP3 stream
+   *   plays everywhere, including iPhone Safari, which is unreliable with WebM/Opus.
    *
-   * The returned handle's `cancel()` stops only this pipeline, so a request that
-   * closes late (Safari probes the URL, then re-requests it) can't kill a newer stream.
+   * Each call gets its own processes, and the handle's `cancel()` stops only
+   * those. `AudioCache` owns the handles and cancels them when a song is dropped.
    */
-  startMp3Stream(url: string): AudioStreamHandle {
+  openAudio(url: string, format: AudioFormat): AudioStreamHandle {
     const ytdlp = spawn(YTDLP_BIN, this.ytdlpStreamArgs(url), { stdio: ['ignore', 'pipe', 'ignore'] });
-    const ffmpeg = spawn(
-      FFMPEG_BIN,
-      ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-vn', '-c:a', 'libmp3lame', '-b:a', '160k', '-f', 'mp3', 'pipe:1'],
-      { stdio: ['pipe', 'pipe', 'ignore'] }
-    );
+    const procs: ChildProcess[] = [ytdlp];
+    let stream: Readable | null = ytdlp.stdout;
+
+    if (format === 'mp3') {
+      const ffmpeg = spawn(
+        FFMPEG_BIN,
+        ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-vn', '-c:a', 'libmp3lame', '-b:a', '160k', '-f', 'mp3', 'pipe:1'],
+        { stdio: ['pipe', 'pipe', 'ignore'] }
+      );
+      procs.push(ffmpeg);
+      if (ytdlp.stdout && ffmpeg.stdin) ytdlp.stdout.pipe(ffmpeg.stdin);
+      stream = ffmpeg.stdout;
+    }
+
     // Silence spawn failures and broken pipes after cancellation
-    for (const proc of [ytdlp, ffmpeg] as ChildProcess[]) {
+    for (const proc of procs) {
       proc.on('error', noop);
       proc.stdin?.on('error', noop);
       proc.stdout?.on('error', noop);
     }
-    if (!ytdlp.stdout || !ffmpeg.stdin || !ffmpeg.stdout) {
-      killProcess(ytdlp);
-      killProcess(ffmpeg);
+    if (!stream) {
+      procs.forEach(killProcess);
       throw new Error('Failed to create audio stream');
     }
-    ytdlp.stdout.pipe(ffmpeg.stdin);
 
     let cancelled = false;
-    const handle: AudioStreamHandle = {
-      stream: ffmpeg.stdout,
+    return {
+      stream,
       cancel: () => {
         if (cancelled) return;
         cancelled = true;
-        killProcess(ytdlp);
-        killProcess(ffmpeg);
-        if (this.currentMp3 === handle) this.currentMp3 = undefined;
+        procs.forEach(killProcess);
       },
     };
-    this.currentMp3 = handle;
-    return handle;
-  }
-
-  /** Cancel any in-flight audio stream (the Discord yt-dlp stream and the latest MP3 stream) */
-  public cancelStream(): void {
-    if (this.currentProcess) {
-      killProcess(this.currentProcess);
-      this.currentProcess = undefined;
-    }
-    this.currentMp3?.cancel();
-  }
-
-  /** Cleanup the YouTubeService, cancelling any active process */
-  public destroy(): void {
-    this.cancelStream();
   }
 }
