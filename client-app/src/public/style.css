@@ -298,6 +298,89 @@ footer#now-playing {
   opacity: 0.75;
 }
 
+/* Stacked in a narrow column so the song title keeps its room on a phone */
+.edit-actions {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+.edit-actions .control-btn {
+  font-size: 1rem;
+  height: 38px;
+  width: 40px;
+}
+
+.move-btn {
+  background: transparent;
+  border: 1px solid var(--surface-2);
+  font-size: 1.2rem;
+}
+
+/* ── Move-to-mood sheet ─────────────────────────────── */
+
+.move-dialog {
+  background: var(--surface);
+  border: 1px solid var(--surface-2);
+  border-radius: 16px;
+  color: var(--text);
+  margin: auto;
+  max-width: min(420px, calc(100vw - 2rem));
+  padding: 1.25rem;
+  width: 100%;
+}
+
+.move-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.move-title {
+  font-size: 1.1rem;
+  margin-bottom: 0.25rem;
+}
+
+.move-song {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  margin-bottom: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.move-targets {
+  display: grid;
+  gap: 0.5rem;
+  grid-template-columns: 1fr 1fr;
+}
+
+.move-target {
+  background: var(--surface-2);
+  border: 2px solid transparent;
+  border-radius: 10px;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 1rem;
+  font-weight: 600;
+  min-height: 56px;
+  padding: 0.5rem;
+}
+
+.move-target:active {
+  border-color: var(--accent);
+}
+
+.move-cancel {
+  background: transparent;
+  border: 1px solid var(--surface-2);
+  border-radius: 10px;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 1rem;
+  margin-top: 1rem;
+  min-height: 44px;
+  width: 100%;
+}
+
 /* Holds a count, so it grows instead of staying square */
 .thumbs-btn {
   width: auto;

@@ -232,4 +232,32 @@ describe('PlaybackState — local mode methods', () => {
       state.destroy();
     });
   });
+
+  describe('addTrack', () => {
+    it('appends a moved-in song to the queue without changing the current song, and broadcasts', async () => {
+      const state = new PlaybackState(mockDiscord as any);
+      await state.loadLocalMode({ ...testPlaylist, tracks: testPlaylist.tracks.map(t => ({ ...t })) });
+      const current = state.getState().track.name;
+      const broadcasts: any[] = [];
+      state.addSSEClient({ write: (d: string) => broadcasts.push(JSON.parse(d.replace('data: ', ''))) } as any);
+
+      expect(state.addTrack({ name: 'Track D', artists: ['Artist 4'] })).toBe(true);
+
+      expect(state.getState()).toMatchObject({ totalTracks: 4, trackIndex: 0 });
+      expect(state.getState().track.name).toBe(current);
+      expect(broadcasts[broadcasts.length - 1].totalTracks).toBe(4);
+      expect(mockDiscord.playNow).not.toHaveBeenCalled();
+      state.destroy();
+    });
+
+    it('returns false for a song already queued, or with no active playlist', async () => {
+      const state = new PlaybackState(mockDiscord as any);
+      expect(state.addTrack({ name: 'Track A', artists: ['Artist 1'] })).toBe(false);
+
+      await state.loadLocalMode({ ...testPlaylist, tracks: testPlaylist.tracks.map(t => ({ ...t })) });
+      expect(state.addTrack({ name: 'Track A', artists: ['Artist 1'] })).toBe(false);
+      expect(state.getState().totalTracks).toBe(3);
+      state.destroy();
+    });
+  });
 });

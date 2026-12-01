@@ -240,6 +240,19 @@ export class PlaybackState {
   }
 
   /**
+   * Add a track (moved in from another playlist) to the end of the live queue.
+   * Returns false if it's already queued.
+   */
+  addTrack(track: Track): boolean {
+    if (!this.playlist || this.tracks.some(t => isSameTrack(t, track))) return false;
+    const copy = { ...track, artists: [...track.artists] };
+    this.tracks.push(copy);
+    if (!this.playlist.tracks.some(t => isSameTrack(t, track))) this.playlist.tracks.push(copy);
+    this.broadcast();
+    return true;
+  }
+
+  /**
    * Record a track's thumbs-up count (already saved to the playlist file) on the
    * live queue so SSE clients see it. Returns false if the track isn't queued.
    */
