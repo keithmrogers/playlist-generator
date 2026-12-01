@@ -78,9 +78,9 @@ This is a TypeScript/Node.js HTTP server that streams ambient D&D music playlist
 - Never spawn real yt-dlp, hit YouTube or log in to Discord. Mock `child_process`, `youtube-dl-exec` and the Discord service.
 - `PlaybackState` starts a 200ms interval in its constructor. Call `destroy()` in `afterEach`, and prefer fake timers for poll-loop tests.
 
-## Subagents
+## Agent fleet
 
-- `change-reviewer` (`.claude/agents/`): read-only review of the branch diff against the invariants above. Run it before opening a PR. It's the only project subagent on purpose. Implementation happens in the main session, which has the context.
+Three agents in `.claude/agents/`: **lead** (plans, files issues, owns docs, CI and the REST/SSE contract), **builder** (one issue per PR, `client-app/` only) and **reviewer** (reviews PRs, never edits). See `docs/FLEET.md` for the loop. Keith merges; agents never merge to `main`, push tags or dispatch releases.
 
 ## Environment Variables
 
