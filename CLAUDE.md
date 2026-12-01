@@ -59,6 +59,29 @@ This is a TypeScript/Node.js HTTP server that streams ambient D&D music playlist
 - **YouTube subprocess:** `YouTubeService` uses `child_process.spawn` (not `execFile`) to avoid buffer size limits; errors are suppressed to prevent unhandled rejections.
 - **SSE:** `GET /status` uses Server-Sent Events (one-way, browser auto-reconnects). State is pushed to all connected clients on every player status change (within 200ms poll interval).
 
+## Invariants (don't break these)
+
+- **One advancement path.** Only the poll loop's `Playing→Idle` transition (with `!advancing`) calls `advance()`. Every path that sets `advancing = true` must reset it on every exit, or auto-advance freezes.
+- **Load ordering.** `load()` resets `prevPlayerStatus`/`advancing` *before* `discord.stop()` and `yt.cancelStream()`.
+- **Timeouts.** Search, stream setup and `demuxProbe` stay wrapped in `withTimeout`. A buffering stall over 20s skips the track. If voice isn't ready, playback refuses to cycle (non-retryable).
+- **Subprocesses.** Every `spawn` gets no-op `error` handlers on proc, stdout and stderr, and must be killable via `cancelStream()` (SIGINT, then SIGTERM, then SIGKILL).
+- **yt-dlp binary.** Must work when the bundled binary is absent. The container sets `YOUTUBE_DL_SKIP_DOWNLOAD=true` and installs yt-dlp via pip.
+- **SSE shape.** `NowPlayingState` fields (`playlistName, track, trackIndex, totalTracks, playerStatus, loading`) are read by `src/public/app.js`. Change both together.
+- **Frontend** is vanilla static HTML/CSS/JS: no framework, build step or CDN (it may run on a LAN with no internet). Mood buttons come from `GET /playlists`. Never hard-code them.
+- **ESM.** Relative imports end in `.js`. Resolve runtime paths via `import.meta.url`.
+- **New env vars or runtime files** go in both `.env.example` files, this file, and the Containerfile's final stage.
+- **Releases.** Never push tags or images, dispatch `release.yml`, or open homelab PRs on your own. Prepare the change and tell the user the step.
+
+## Testing
+
+- Tests use ESM mocking: call `jest.unstable_mockModule(...)` at top level, then `await import('../../src/....js')` the subject afterwards. A static import or `jest.mock` hoisting won't see the mocks.
+- Never spawn real yt-dlp, hit YouTube or log in to Discord. Mock `child_process`, `youtube-dl-exec` and the Discord service.
+- `PlaybackState` starts a 200ms interval in its constructor. Call `destroy()` in `afterEach`, and prefer fake timers for poll-loop tests.
+
+## Subagents
+
+- `change-reviewer` (`.claude/agents/`): read-only review of the branch diff against the invariants above. Run it before opening a PR. It's the only project subagent on purpose. Implementation happens in the main session, which has the context.
+
 ## Environment Variables
 
 ```
