@@ -45,7 +45,7 @@ This is a TypeScript/Node.js HTTP server that streams ambient D&D music playlist
 **Data flow:**
 1. On startup, `DiscordService` connects to the configured voice channel and holds that connection for the lifetime of the process.
 2. `PlaybackState` (`src/playback-state.ts`) owns the active playlist, shuffled track queue, current index, and SSE broadcaster. It polls `DiscordService.getPlayerStatus()` every 200ms; a Playing→Idle transition triggers auto-advance to the next track.
-3. Express serves REST endpoints (`/playlists`, `/play/:name`, `/pause`, `/resume`, `/skip`) and an SSE stream (`/status`) for real-time now-playing updates.
+3. Express serves REST endpoints (`/playlists`, `/play/:name`, `/pause`, `/resume`, `/skip`, and `DELETE /playlists/:name/tracks`, which permanently removes a track from the playlist file and the live queue) and an SSE stream (`/status`) for real-time now-playing updates.
 4. Static files in `src/public/` (HTML/CSS/JS) are served at `/`. The frontend connects to `/status` via `EventSource` and updates the UI without polling.
 5. When a mood button is tapped: `POST /play/:name` → `PlaybackState.load()` stops current audio immediately, shuffles the new playlist, and starts track 0. `YouTubeService` searches YouTube and spawns a `yt-dlp` subprocess to stream audio; `DiscordService.playNow()` starts the audio player without blocking.
 

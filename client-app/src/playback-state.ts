@@ -3,6 +3,7 @@ import type { Response } from 'express';
 import { DiscordService } from './services/discord-service.js';
 import { YouTubeService } from './services/youtube-service.js';
 import { YouTubeCache } from './services/youtube-cache.js';
+import { isSameTrack } from './services/playlist-service.js';
 import type { Playlist, Track } from './services/playlist-service.js';
 
 const SEARCH_TIMEOUT_MS = 15_000;
@@ -194,6 +195,48 @@ export class PlaybackState {
     if (!this.tracks.length) return;
     this.currentIndex = (this.currentIndex + 1) % this.tracks.length;
     this.broadcast();
+  }
+
+  /**
+   * Remove a track from the live queue (the playlist file is edited separately).
+   * If it's the current track, playback moves to the track that slides into its
+   * place. In Discord mode that means cutting the current audio and starting the
+   * next track. In local mode the browser reloads the stream itself.
+   * Returns false if the track isn't in the queue.
+   */
+  removeTrack(track: Pick<Track, 'name' | 'artists'>, options: { local?: boolean } = {}): boolean {
+    const index = this.tracks.findIndex(t => isSameTrack(t, track));
+    if (index === -1) return false;
+
+    const wasCurrent = index === this.currentIndex;
+    this.tracks.splice(index, 1);
+    if (this.playlist) {
+      const playlistIndex = this.playlist.tracks.findIndex(t => isSameTrack(t, track));
+      if (playlistIndex !== -1) this.playlist.tracks.splice(playlistIndex, 1);
+    }
+
+    if (index < this.currentIndex) {
+      this.currentIndex--;
+    } else if (this.currentIndex >= this.tracks.length) {
+      this.currentIndex = 0;
+    }
+
+    if (!wasCurrent || options.local) {
+      this.broadcast();
+      return true;
+    }
+
+    // Same ordering as load(): reset before stop() so the poll loop doesn't
+    // read the forced Idle as a natural track end and advance a second time.
+    this.prevPlayerStatus = undefined;
+    this.advancing = false;
+    this.discord.stop();
+    this.yt.cancelStream();
+    this.broadcast();
+    if (this.tracks.length) {
+      this.playWithFallback(false).catch(() => {});
+    }
+    return true;
   }
 
   pause(): void {

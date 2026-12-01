@@ -5,6 +5,7 @@ const nowPlayingTrack = document.getElementById('now-playing-track');
 const bufferingBadge  = document.getElementById('buffering-badge');
 const btnPauseResume  = document.getElementById('btn-pause-resume');
 const btnSkip         = document.getElementById('btn-skip');
+const btnRemove       = document.getElementById('btn-remove');
 const localAudio      = document.getElementById('local-audio');
 const moodGrid        = document.getElementById('mood-grid');
 
@@ -181,6 +182,35 @@ btnSkip.addEventListener('click', async () => {
   }
 });
 
+btnRemove.addEventListener('click', async () => {
+  const track = lastState?.track;
+  const playlistName = activePlaylistName;
+  if (!track || !playlistName) return;
+  if (!confirm(`Remove "${track.name}" from ${playlistName}? This edits the playlist file.`)) return;
+
+  btnRemove.disabled = true;
+  try {
+    const local = activeMode === 'local' ? '?local=1' : '';
+    const res = await fetch(`/playlists/${encodeURIComponent(playlistName)}/tracks${local}`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: track.name, artists: track.artists ?? [] }),
+    });
+    if (!res.ok) {
+      const { error } = await res.json().catch(() => ({}));
+      alert(error ?? `Couldn't remove the song (HTTP ${res.status})`);
+      return;
+    }
+    // Local mode: the server moved to the next track; reload the stream like skip does.
+    if (activeMode === 'local') {
+      localAudio.src = `/stream/${encodeURIComponent(playlistName)}`;
+      try { await localAudio.play(); } catch { /* ignore */ }
+    }
+  } finally {
+    btnRemove.disabled = false;
+  }
+});
+
 // --- SSE status updates ---
 
 function connectSSE() {
@@ -202,6 +232,7 @@ function updateUI(state) {
     nowPlayingTrack.textContent = '';
     btnPauseResume.hidden = true;
     btnSkip.hidden = true;
+    btnRemove.hidden = true;
     stopBufferingTimer();
     setLoadingButton(null);
     return;
@@ -238,6 +269,7 @@ function updateUI(state) {
 
   btnPauseResume.hidden = false;
   btnSkip.hidden = false;
+  btnRemove.hidden = !state.track;
 }
 
 // --- Init ---

@@ -27,6 +27,15 @@ export interface Playlist {
   tracks: Track[];
 }
 
+/** Tracks are identified by name plus the exact ordered artist list. */
+export function isSameTrack(a: Pick<Track, 'name' | 'artists'>, b: Pick<Track, 'name' | 'artists'>): boolean {
+  return (
+    a.name === b.name &&
+    a.artists.length === b.artists.length &&
+    a.artists.every((artist, i) => artist === b.artists[i])
+  );
+}
+
 export class PlaylistService {
   private playlistsDir: string;
 
@@ -61,5 +70,20 @@ export class PlaylistService {
     const filePath = path.join(this.playlistsDir, fileName);
     const data = await fs.readFile(filePath, 'utf-8');
     return JSON.parse(data) as Playlist;
+  }
+
+  /**
+   * Remove the first track matching `track` from the playlist in `fileName` and
+   * write it back to the same file, keeping every other field. Returns the
+   * updated playlist, or null when no track matched (the file is left untouched).
+   */
+  async removeTrack(fileName: string, track: Pick<Track, 'name' | 'artists'>): Promise<Playlist | null> {
+    const playlist = await this.loadPlaylist(fileName);
+    const index = playlist.tracks.findIndex(t => isSameTrack(t, track));
+    if (index === -1) return null;
+
+    playlist.tracks.splice(index, 1);
+    await fs.writeFile(path.join(this.playlistsDir, fileName), JSON.stringify(playlist, null, 2));
+    return playlist;
   }
 }

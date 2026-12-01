@@ -40,13 +40,17 @@ app.use(express.static(publicDir));
 
 // --- Helpers ---
 
-async function findPlaylist(name: string) {
+async function findPlaylistFile(name: string) {
   const files = await playlists.getPlaylists();
   for (const file of files) {
     const playlist = await playlists.loadPlaylist(file);
-    if (playlist.name === name) return playlist;
+    if (playlist.name === name) return { file, playlist };
   }
   return null;
+}
+
+async function findPlaylist(name: string) {
+  return (await findPlaylistFile(name))?.playlist ?? null;
 }
 
 // --- Routes ---
@@ -133,6 +137,37 @@ app.post('/skip', async (req, res) => {
     await playback.skip();
   }
   res.json({ ok: true });
+});
+
+// Permanently remove a track from a playlist file (and from the live queue if
+// that playlist is playing). Body: { name: string, artists: string[] }.
+// ?local=1 means the browser is playing it and will reload the stream itself.
+app.delete('/playlists/:name/tracks', async (req, res) => {
+  const { name, artists } = req.body ?? {};
+  if (typeof name !== 'string' || !Array.isArray(artists) || !artists.every(a => typeof a === 'string')) {
+    res.status(400).json({ error: 'Body must be { name: string, artists: string[] }' });
+    return;
+  }
+
+  const found = await findPlaylistFile(req.params['name']!);
+  if (!found) {
+    res.status(404).json({ error: `Playlist "${req.params['name']}" not found` });
+    return;
+  }
+
+  try {
+    const updated = await playlists.removeTrack(found.file, { name, artists });
+    if (!updated) {
+      res.status(404).json({ error: `Track "${name}" not found in "${found.playlist.name}"` });
+      return;
+    }
+    if (playback.getState().playlistName === updated.name) {
+      playback.removeTrack({ name, artists }, { local: req.query['local'] === '1' });
+    }
+    res.json({ ok: true, playlist: updated.name, trackCount: updated.tracks.length });
+  } catch (err: any) {
+    res.status(500).json({ error: String(err.message ?? err) });
+  }
 });
 
 app.get('/stream/:name', async (req, res) => {
