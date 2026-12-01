@@ -81,11 +81,21 @@ export class TrackEditsStore {
   /**
    * The playlist with removed songs filtered out, songs moved in appended, and
    * stored thumbs-up counts applied.
+   *
+   * `playlist` must be the playlist file as read from disk. Edits that file
+   * already reflects are dropped first (see `prune`), so once the playlists are
+   * re-copied with the edits folded in, the store forgets them.
    */
   async apply(playlist: Playlist): Promise<Playlist> {
     const data = await this.load();
     const edits = data.playlists[playlist.name];
     if (!edits) return playlist;
+    if (this.prune(edits, playlist)) {
+      if (!edits.removed.length && !edits.added?.length && !edits.thumbsUp.length) {
+        delete data.playlists[playlist.name];
+      }
+      await this.persist();
+    }
     const kept = playlist.tracks.filter(t => !edits.removed.some(r => sameTrack(r, t)));
     const movedIn = (edits.added ?? []).filter(
       a => !kept.some(t => sameTrack(t, a)) && !edits.removed.some(r => sameTrack(r, a))
@@ -97,6 +107,33 @@ export class TrackEditsStore {
         return stored ? { ...t, thumbsUp: stored.count } : t;
       }),
     };
+  }
+
+  /**
+   * Drop edits the playlist file already reflects, i.e. ones the campaign repo
+   * has folded in and re-copied. Returns true if anything was dropped.
+   *
+   * - a removal whose song is no longer in the file
+   * - a moved-in song the file now contains
+   * - a thumbs-up count the file already carries, or one for a song that is in
+   *   neither the file nor the moved-in list
+   *
+   * Without this, a stale removal would hide the song if the repo ever added it
+   * back.
+   */
+  private prune(edits: PlaylistEdits, file: Playlist): boolean {
+    const inFile = (t: TrackKey) => file.tracks.find(f => sameTrack(f, t));
+    const before = edits.removed.length + (edits.added?.length ?? 0) + edits.thumbsUp.length;
+
+    edits.removed = edits.removed.filter(r => inFile(r));
+    if (edits.added) edits.added = edits.added.filter(a => !inFile(a));
+    edits.thumbsUp = edits.thumbsUp.filter(e => {
+      const fileTrack = inFile(e);
+      if (fileTrack) return fileTrack.thumbsUp !== e.count;
+      return (edits.added ?? []).some(a => sameTrack(a, e));
+    });
+
+    return edits.removed.length + (edits.added?.length ?? 0) + edits.thumbsUp.length !== before;
   }
 
   private markRemoved(edits: PlaylistEdits, track: TrackKey): void {

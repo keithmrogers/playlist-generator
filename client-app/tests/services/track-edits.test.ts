@@ -126,6 +126,81 @@ describe('TrackEditsStore', () => {
       expect((await store.apply(triumphant)).tracks.map(t => t.name)).toEqual(['Victory', 'Battle Theme']);
     });
   });
+
+  describe('forgetting edits the playlist file already reflects', () => {
+    const drums = combat.tracks[1]!;
+    const triumphant = { name: 'Triumphant', tracks: [{ name: 'Victory', artists: ['D'] }] };
+
+    it('drops a removal once the song is gone from the file, so re-adding it later shows it', async () => {
+      const store = new TrackEditsStore(file);
+      await store.removeTrack('Combat', battle);
+
+      const synced = { name: 'Combat', tracks: [drums] };
+      expect((await store.apply(synced)).tracks).toEqual([drums]);
+      expect((await saved()).playlists.Combat).toBeUndefined();
+
+      expect((await store.apply(combat)).tracks).toEqual(combat.tracks);
+    });
+
+    it('keeps a removal while the file still has the song', async () => {
+      const store = new TrackEditsStore(file);
+      await store.removeTrack('Combat', battle);
+
+      expect((await store.apply(combat)).tracks).toEqual([drums]);
+      expect((await saved()).playlists.Combat.removed).toEqual([battle]);
+    });
+
+    it('drops a move once both files reflect it', async () => {
+      const store = new TrackEditsStore(file);
+      await store.moveTrack('Combat', 'Triumphant', battle);
+
+      const combatSynced = { name: 'Combat', tracks: [drums] };
+      const triumphantSynced = { name: 'Triumphant', tracks: [...triumphant.tracks, battle] };
+      expect((await store.apply(combatSynced)).tracks).toEqual([drums]);
+      expect((await store.apply(triumphantSynced)).tracks).toEqual(triumphantSynced.tracks);
+      expect((await saved()).playlists).toEqual({});
+    });
+
+    it('keeps a moved-in song and its thumbs-ups until the file has it', async () => {
+      const store = new TrackEditsStore(file);
+      await store.moveTrack('Combat', 'Triumphant', battle);
+      await store.addThumbsUp('Triumphant', battle);
+
+      expect((await store.apply(triumphant)).tracks).toEqual([...triumphant.tracks, { ...battle, thumbsUp: 1 }]);
+      expect((await saved()).playlists.Triumphant.thumbsUp).toHaveLength(1);
+    });
+
+    it('drops a thumbs-up count the file already carries, and keeps newer ones', async () => {
+      const store = new TrackEditsStore(file);
+      await store.addThumbsUp('Combat', battle, 2); // 3
+      await store.addThumbsUp('Combat', drums); // 1
+
+      const synced = { name: 'Combat', tracks: [{ ...battle, thumbsUp: 3 }, drums] };
+      const applied = await store.apply(synced);
+      expect(applied.tracks).toEqual([{ ...battle, thumbsUp: 3 }, { ...drums, thumbsUp: 1 }]);
+      expect((await saved()).playlists.Combat.thumbsUp).toEqual([{ ...drums, count: 1 }]);
+
+      expect(await store.addThumbsUp('Combat', battle, 3)).toBe(4);
+    });
+
+    it('drops thumbs-ups for a song the file no longer has', async () => {
+      const store = new TrackEditsStore(file);
+      await store.addThumbsUp('Combat', battle);
+
+      await store.apply({ name: 'Combat', tracks: [drums] });
+      expect((await saved()).playlists.Combat).toBeUndefined();
+    });
+
+    it('does not rewrite the edits file when nothing changed', async () => {
+      const store = new TrackEditsStore(file);
+      await store.removeTrack('Combat', battle);
+      const { mtimeMs } = await fs.stat(file);
+
+      await new Promise(r => setTimeout(r, 20));
+      await store.apply(combat);
+      expect((await fs.stat(file)).mtimeMs).toBe(mtimeMs);
+    });
+  });
 });
 
 describe('PlaylistService + TrackEditsStore', () => {
