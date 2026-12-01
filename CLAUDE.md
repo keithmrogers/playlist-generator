@@ -18,7 +18,7 @@ To run in a container (build first):
 
 ```bash
 podman build -t soundboard .
-podman run --env-file .env -v /path/to/playlists:/app/playlists -p 3000:3000 soundboard
+podman run --env-file .env -v /path/to/playlists:/app/playlists:ro -v /path/to/data:/app/data -p 3000:3000 soundboard
 ```
 
 ## CI and releases
@@ -89,18 +89,21 @@ Three agents in `.claude/agents/`: **lead** (plans, files issues, owns docs, CI 
 DISCORD_TOKEN               # required
 DISCORD_VOICE_CHANNEL_ID    # required
 PORT                        # optional, default 3000
-PLAYLIST_FOLDER             # optional, default ./playlists
+PLAYLIST_FOLDER             # optional, default ./playlists (read-only is fine)
+DATA_FOLDER                 # optional, default ./data; must be writable (soundboard edits)
 ```
 
 ## Playlist Format
 
-Each JSON file in `PLAYLIST_FOLDER` must have a `name` field (used as the mood button label) and a `tracks` array. `thumbsUp` is optional and written by the server when a song gets a thumbs-up for fitting the mood:
+Each JSON file in `PLAYLIST_FOLDER` must have a `name` field (used as the mood button label) and a `tracks` array. The server never writes playlist files, so the folder can be mounted read-only.
 
 ```json
 {
   "name": "Combat",
   "tracks": [
-    { "name": "Track Title", "artists": ["Artist Name"], "thumbsUp": 3 }
+    { "name": "Track Title", "artists": ["Artist Name"] }
   ]
 }
 ```
+
+Edits made from the soundboard (removed songs and thumbs-up counts) are stored in `DATA_FOLDER/track-edits.json`, keyed by playlist `name`, and applied whenever a playlist is loaded (`TrackEditsStore`, `src/services/track-edits.ts`). Re-copying playlist files keeps them. An optional `thumbsUp` number on a track in a playlist file seeds that song's count.

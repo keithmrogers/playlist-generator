@@ -90,81 +90,72 @@ describe('PlaylistService', () => {
     });
   });
 
-  describe('removeTrack', () => {
-    it('removes the matching track and rewrites the same file', async () => {
-      mockFs.readFile.mockResolvedValue(JSON.stringify({ ...testPlaylist, tags: ['calm'] }) as never);
-      mockFs.writeFile.mockResolvedValue(undefined as never);
+  describe('with an edits store (playlist files stay read-only)', () => {
+    const song1 = { name: 'Song 1', artists: ['Artist 1'] };
+    let edits: any;
+    let service: any;
 
-      const updated = await playlistService.removeTrack('test-playlist.json', { name: 'Song 1', artists: ['Artist 1'] });
-
-      const expected = { ...testPlaylist, tags: ['calm'], tracks: [testPlaylist.tracks[1]] };
-      expect(updated).toEqual(expected);
-      expect(mockFs.writeFile).toHaveBeenCalledWith(
-        join(mockPlaylistsDir, 'test-playlist.json'),
-        JSON.stringify(expected, null, 2)
-      );
+    beforeEach(async () => {
+      mockFs.readFile.mockResolvedValue(JSON.stringify(testPlaylist) as never);
+      edits = {
+        apply: jest.fn(async (p: any) => p),
+        removeTrack: jest.fn(async () => {}),
+        addThumbsUp: jest.fn(async (_name: string, _track: any, current: number) => current + 1),
+      };
+      const { PlaylistService } = await import('../../src/services/playlist-service.js');
+      service = new PlaylistService(mockPlaylistsDir, edits);
     });
 
-    it('returns null and does not write when no track matches', async () => {
-      mockFs.readFile.mockResolvedValue(JSON.stringify(testPlaylist) as never);
+    it('loadPlaylist applies the stored edits', async () => {
+      edits.apply.mockImplementation(async (p: any) => ({ ...p, tracks: [{ ...p.tracks[1], thumbsUp: 2 }] }));
 
+      const playlist = await service.loadPlaylist('test-playlist.json');
+
+      expect(edits.apply).toHaveBeenCalledWith(testPlaylist);
+      expect(playlist.tracks).toEqual([{ ...testPlaylist.tracks[1], thumbsUp: 2 }]);
+    });
+
+    it('removeTrack records the removal without writing the playlist file', async () => {
+      const updated = await service.removeTrack('test-playlist.json', song1);
+
+      expect(edits.removeTrack).toHaveBeenCalledWith('Test Playlist', song1);
+      expect(updated.tracks).toEqual([testPlaylist.tracks[1]]);
+      expect(mockFs.writeFile).not.toHaveBeenCalled();
+    });
+
+    it('removeTrack returns null and records nothing when no track matches', async () => {
       // Same name, different artists: not a match
-      const updated = await playlistService.removeTrack('test-playlist.json', { name: 'Song 1', artists: ['Someone Else'] });
+      const updated = await service.removeTrack('test-playlist.json', { name: 'Song 1', artists: ['Someone Else'] });
 
       expect(updated).toBeNull();
+      expect(edits.removeTrack).not.toHaveBeenCalled();
+    });
+
+    it('thumbsUpTrack adds to the current count without writing the playlist file', async () => {
+      edits.apply.mockImplementation(async (p: any) => ({ ...p, tracks: [{ ...p.tracks[0], thumbsUp: 4 }, p.tracks[1]] }));
+
+      const count = await service.thumbsUpTrack('test-playlist.json', song1);
+
+      expect(edits.addThumbsUp).toHaveBeenCalledWith('Test Playlist', song1, 4);
+      expect(count).toBe(5);
       expect(mockFs.writeFile).not.toHaveBeenCalled();
+    });
+
+    it('thumbsUpTrack returns null and records nothing when no track matches', async () => {
+      const count = await service.thumbsUpTrack('test-playlist.json', { name: 'Nope', artists: [] });
+
+      expect(count).toBeNull();
+      expect(edits.addThumbsUp).not.toHaveBeenCalled();
     });
   });
 
-  describe('thumbsUpTrack', () => {
-    // In-memory file so reads see earlier writes
-    let fileContents: string;
-    beforeEach(() => {
-      fileContents = JSON.stringify(testPlaylist);
-      mockFs.readFile.mockImplementation((async () => {
-        await new Promise(r => setImmediate(r)); // let concurrent calls interleave
-        return fileContents;
-      }) as never);
-      mockFs.writeFile.mockImplementation((async (_path: string, data: string) => {
-        await new Promise(r => setImmediate(r)); // other reads can land before this write
-        fileContents = data;
-      }) as never);
-    });
-    const saved = () => JSON.parse(fileContents);
+  describe('without an edits store', () => {
+    it('loads playlists as-is but refuses edits', async () => {
+      mockFs.readFile.mockResolvedValue(JSON.stringify(testPlaylist) as never);
 
-    it('starts a song at 1 and writes it to the same file', async () => {
-      const count = await playlistService.thumbsUpTrack('test-playlist.json', { name: 'Song 2', artists: ['Artist 2'] });
-
-      expect(count).toBe(1);
-      expect(mockFs.writeFile).toHaveBeenCalledWith(join(mockPlaylistsDir, 'test-playlist.json'), expect.any(String));
-      expect(saved().tracks[1].thumbsUp).toBe(1);
-      expect(saved().tracks[0].thumbsUp).toBeUndefined();
-    });
-
-    it('counts every thumbs-up, including repeats of the same song', async () => {
-      const song = { name: 'Song 1', artists: ['Artist 1'] };
-      await playlistService.thumbsUpTrack('test-playlist.json', song);
-      await playlistService.thumbsUpTrack('test-playlist.json', song);
-      const count = await playlistService.thumbsUpTrack('test-playlist.json', song);
-
-      expect(count).toBe(3);
-      expect(saved().tracks[0].thumbsUp).toBe(3);
-    });
-
-    it('does not lose counts when taps arrive at the same time', async () => {
-      const song = { name: 'Song 1', artists: ['Artist 1'] };
-      const counts = await Promise.all(
-        Array.from({ length: 5 }, () => playlistService.thumbsUpTrack('test-playlist.json', song))
-      );
-
-      expect(counts).toEqual([1, 2, 3, 4, 5]);
-      expect(saved().tracks[0].thumbsUp).toBe(5);
-    });
-
-    it('returns null and does not write when no track matches', async () => {
-      const count = await playlistService.thumbsUpTrack('test-playlist.json', { name: 'Nope', artists: [] });
-
-      expect(count).toBeNull();
+      expect(await playlistService.loadPlaylist('test-playlist.json')).toEqual(testPlaylist);
+      await expect(playlistService.thumbsUpTrack('test-playlist.json', { name: 'Song 1', artists: ['Artist 1'] }))
+        .rejects.toThrow('No edits store configured');
       expect(mockFs.writeFile).not.toHaveBeenCalled();
     });
   });
