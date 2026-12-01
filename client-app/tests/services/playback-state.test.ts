@@ -189,6 +189,9 @@ describe('PlaybackState — local mode methods', () => {
       // prevPlayerStatus reset before stop(), so a forced Playing->Idle isn't read as a track end
       expect((state as any).prevPlayerStatus).toBeUndefined();
       expect(queue()).toEqual({ index: 0, total: 2, current: next });
+    });
+  });
+
   describe('loading state (Discord mode)', () => {
     it('broadcasts loading: true while the track search is in flight', async () => {
       mockDiscord.isVoiceReady.mockReturnValue(true);

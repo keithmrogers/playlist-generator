@@ -303,8 +303,6 @@ function updateUI(state) {
     btnSkip.hidden = true;
     btnRemove.hidden = true;
     btnThumbsUp.hidden = true;
-    stopBufferingTimer();
-    setLoadingButton(null);
     applyBuffering();
     return;
   }
