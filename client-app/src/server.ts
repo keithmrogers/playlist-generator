@@ -170,6 +170,35 @@ app.delete('/playlists/:name/tracks', async (req, res) => {
   }
 });
 
+// Add a thumbs-up to a track (every call counts). Body: { name, artists }.
+app.post('/playlists/:name/tracks/thumbs-up', async (req, res) => {
+  const { name, artists } = req.body ?? {};
+  if (typeof name !== 'string' || !Array.isArray(artists) || !artists.every(a => typeof a === 'string')) {
+    res.status(400).json({ error: 'Body must be { name: string, artists: string[] }' });
+    return;
+  }
+
+  const found = await findPlaylistFile(req.params['name']!);
+  if (!found) {
+    res.status(404).json({ error: `Playlist "${req.params['name']}" not found` });
+    return;
+  }
+
+  try {
+    const thumbsUp = await playlists.thumbsUpTrack(found.file, { name, artists });
+    if (thumbsUp === null) {
+      res.status(404).json({ error: `Track "${name}" not found in "${found.playlist.name}"` });
+      return;
+    }
+    if (playback.getState().playlistName === found.playlist.name) {
+      playback.setThumbsUp({ name, artists }, thumbsUp);
+    }
+    res.json({ ok: true, thumbsUp });
+  } catch (err: any) {
+    res.status(500).json({ error: String(err.message ?? err) });
+  }
+});
+
 app.get('/stream/:name', async (req, res) => {
   const playlist = await findPlaylist(req.params['name']!);
   if (!playlist) {
