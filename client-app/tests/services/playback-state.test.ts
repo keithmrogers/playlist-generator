@@ -26,8 +26,11 @@ jest.unstable_mockModule('child_process', () => ({
 }));
 
 const mockYtExec = jest.fn();
+// youtube-service builds its instance via create(binPath), so mock both exports.
+const mockYtInstance = Object.assign(jest.fn(), { exec: mockYtExec });
 jest.unstable_mockModule('youtube-dl-exec', () => ({
-  default: Object.assign(jest.fn(), { exec: mockYtExec }),
+  default: mockYtInstance,
+  create: jest.fn(() => mockYtInstance),
 }));
 
 const testPlaylist = {
