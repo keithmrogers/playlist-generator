@@ -6,6 +6,7 @@ const mockDiscord = {
   getPlayerStatus: jest.fn().mockReturnValue(undefined),
   stop: jest.fn(),
   pause: jest.fn(),
+  isVoiceReady: jest.fn().mockReturnValue(false),
   resume: jest.fn(),
   playNow: jest.fn(),
 };
@@ -116,6 +117,23 @@ describe('PlaybackState — local mode methods', () => {
       state.skipLocalMode();
 
       expect(broadcasts.length).toBeGreaterThan(0);
+    });
+  });
+
+  describe('loading state (Discord mode)', () => {
+    it('broadcasts loading: true while the track search is in flight', async () => {
+      mockDiscord.isVoiceReady.mockReturnValue(true);
+      mockYtExec.mockReturnValue(new Promise(() => {}) as never); // search never resolves
+      const state = new PlaybackState(mockDiscord as any);
+      const broadcasts: any[] = [];
+      state.addSSEClient({ write: (d: string) => broadcasts.push(JSON.parse(d.replace('data: ', ''))) } as any);
+
+      await state.load(testPlaylist);
+      await new Promise(r => setImmediate(r));
+
+      expect(broadcasts[broadcasts.length - 1]).toMatchObject({ playlistName: 'Ambient', loading: true });
+      state.destroy();
+      mockDiscord.isVoiceReady.mockReturnValue(false);
     });
   });
 });
