@@ -288,3 +288,20 @@ footer#now-playing {
 .control-btn:active {
   background: var(--accent);
 }
+
+/* Holds a count, so it grows instead of staying square */
+.thumbs-btn {
+  width: auto;
+  min-width: 44px;
+  padding: 0 0.6rem;
+  font-size: 1rem;
+  white-space: nowrap;
+}
+
+.thumbs-btn.bumped {
+  animation: thumbs-bump 0.25s ease-out;
+}
+
+@keyframes thumbs-bump {
+  50% { transform: scale(1.15); }
+}
