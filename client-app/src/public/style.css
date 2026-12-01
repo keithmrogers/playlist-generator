@@ -289,6 +289,15 @@ footer#now-playing {
   background: var(--accent);
 }
 
+/* Destructive: outlined, muted, and on the opposite side of the footer from the playback controls */
+.remove-btn {
+  background: transparent;
+  border: 1px solid rgba(233, 69, 96, 0.5);
+  flex-shrink: 0;
+  font-size: 1.1rem;
+  opacity: 0.75;
+}
+
 /* Holds a count, so it grows instead of staying square */
 .thumbs-btn {
   width: auto;
