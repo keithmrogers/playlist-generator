@@ -1,4 +1,4 @@
-import youtubedl from 'youtube-dl-exec';
+import { create as createYoutubeDl } from 'youtube-dl-exec';
 import { Readable } from 'stream';
 import { spawn } from 'child_process';
 import { createRequire } from 'module';
@@ -14,6 +14,9 @@ try {
 } catch {
   YTDLP_BIN = 'yt-dlp';
 }
+// Search and the health check must use the same binary as streaming; the
+// default youtube-dl-exec instance always points at the bundled path.
+const youtubedl = createYoutubeDl(YTDLP_BIN);
 
 export interface YouTubeVideo {
   id: string;
