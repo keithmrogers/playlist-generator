@@ -39,6 +39,42 @@ function stopBufferingTimer() {
   bufferingBadge.hidden = true;
 }
 
+// In local mode the browser fetches /stream itself (search + yt-dlp startup can
+// take several seconds), and the server never reports that as loading, so track
+// it from the <audio> element instead.
+let localBuffering = false;
+
+['loadstart', 'waiting'].forEach(ev =>
+  localAudio.addEventListener(ev, () => { localBuffering = true; applyBuffering(); }));
+['playing', 'pause', 'ended', 'error', 'emptied'].forEach(ev =>
+  localAudio.addEventListener(ev, () => { localBuffering = false; applyBuffering(); }));
+
+function localStreamName() {
+  try {
+    const path = new URL(localAudio.currentSrc || localAudio.src).pathname;
+    return path.startsWith('/stream/') ? decodeURIComponent(path.slice('/stream/'.length)) : null;
+  } catch {
+    return null;
+  }
+}
+
+function applyBuffering() {
+  let loadingName = null;
+  if (activeMode === 'local') {
+    if (localBuffering) loadingName = localStreamName() ?? activePlaylistName ?? '';
+  } else if (lastState?.playlistName && (lastState.loading || lastState.playerStatus === 'buffering')) {
+    loadingName = lastState.playlistName;
+  }
+
+  if (loadingName !== null) {
+    startBufferingTimer();
+    setLoadingButton(loadingName);
+  } else {
+    stopBufferingTimer();
+    setLoadingButton(null);
+  }
+}
+
 // --- Mode picker ---
 
 function showSoundboard(mode, animate = true) {
@@ -235,18 +271,11 @@ function updateUI(state) {
     btnRemove.hidden = true;
     stopBufferingTimer();
     setLoadingButton(null);
+    applyBuffering();
     return;
   }
 
-  const isBuffering = state.loading || state.playerStatus === 'buffering';
-
-  if (isBuffering) {
-    startBufferingTimer();
-    setLoadingButton(activePlaylistName);
-  } else {
-    stopBufferingTimer();
-    setLoadingButton(null);
-  }
+  applyBuffering();
 
   const isPaused = state.playerStatus === 'paused';
 

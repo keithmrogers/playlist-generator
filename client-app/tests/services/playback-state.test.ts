@@ -189,6 +189,20 @@ describe('PlaybackState — local mode methods', () => {
       // prevPlayerStatus reset before stop(), so a forced Playing->Idle isn't read as a track end
       expect((state as any).prevPlayerStatus).toBeUndefined();
       expect(queue()).toEqual({ index: 0, total: 2, current: next });
+  describe('loading state (Discord mode)', () => {
+    it('broadcasts loading: true while the track search is in flight', async () => {
+      mockDiscord.isVoiceReady.mockReturnValue(true);
+      mockYtExec.mockReturnValue(new Promise(() => {}) as never); // search never resolves
+      const state = new PlaybackState(mockDiscord as any);
+      const broadcasts: any[] = [];
+      state.addSSEClient({ write: (d: string) => broadcasts.push(JSON.parse(d.replace('data: ', ''))) } as any);
+
+      await state.load(testPlaylist);
+      await new Promise(r => setImmediate(r));
+
+      expect(broadcasts[broadcasts.length - 1]).toMatchObject({ playlistName: 'Ambient', loading: true });
+      state.destroy();
+      mockDiscord.isVoiceReady.mockReturnValue(false);
     });
   });
 });
