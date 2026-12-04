@@ -390,10 +390,43 @@ footer#now-playing {
   white-space: nowrap;
 }
 
+/* Already voted on this play: one thumbs-up per song play */
+.thumbs-btn.voted {
+  background: var(--accent);
+  cursor: default;
+  opacity: 0.75;
+}
+
 .thumbs-btn.bumped {
   animation: thumbs-bump 0.25s ease-out;
 }
 
 @keyframes thumbs-bump {
   50% { transform: scale(1.15); }
+}
+
+/* Thumbs-down count (votes come from Discord): plain text, not a button */
+.thumbs-down-count {
+  align-self: center;
+  color: var(--text-muted);
+  font-size: 1rem;
+  white-space: nowrap;
+}
+
+.thumbs-down-count[hidden] {
+  display: none;
+}
+
+/* Read by screen readers, not shown */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
