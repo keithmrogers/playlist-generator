@@ -100,8 +100,8 @@ describe('PlaylistService', () => {
       edits = {
         apply: jest.fn(async (p: any) => p),
         removeTrack: jest.fn(async () => {}),
-        addThumbsUp: jest.fn(async (_name: string, _track: any, current: number) => current + 1),
-        addThumbsDown: jest.fn(async (_name: string, _track: any, current: number) => current + 1),
+        addThumbsUp: jest.fn(async (_track: any, current: number) => current + 1),
+        addThumbsDown: jest.fn(async (_track: any, current: number) => current + 1),
       };
       const { PlaylistService } = await import('../../src/services/playlist-service.js');
       service = new PlaylistService(mockPlaylistsDir, edits);
@@ -137,7 +137,7 @@ describe('PlaylistService', () => {
 
       const count = await service.thumbsUpTrack('test-playlist.json', song1);
 
-      expect(edits.addThumbsUp).toHaveBeenCalledWith('Test Playlist', song1, 4);
+      expect(edits.addThumbsUp).toHaveBeenCalledWith(song1, 4);
       expect(count).toBe(5);
       expect(mockFs.writeFile).not.toHaveBeenCalled();
     });
@@ -154,7 +154,7 @@ describe('PlaylistService', () => {
 
       const count = await service.thumbsDownTrack('test-playlist.json', song1);
 
-      expect(edits.addThumbsDown).toHaveBeenCalledWith('Test Playlist', song1, 2);
+      expect(edits.addThumbsDown).toHaveBeenCalledWith(song1, 2);
       expect(edits.addThumbsUp).not.toHaveBeenCalled();
       expect(count).toBe(3);
       expect(mockFs.writeFile).not.toHaveBeenCalled();

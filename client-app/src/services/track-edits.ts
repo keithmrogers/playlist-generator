@@ -3,24 +3,31 @@ import path from 'path';
 import type { Playlist, Track } from './playlist-service.js';
 
 type TrackKey = Pick<Track, 'name' | 'artists'>;
+type VoteKind = 'thumbsUp' | 'thumbsDown';
 
 interface PlaylistEdits {
   /** Songs removed from this playlist; hidden whenever it's loaded */
   removed: TrackKey[];
   /** Songs moved into this playlist from another one; appended whenever it's loaded */
   added?: Track[];
-  /** Thumbs-up counts for songs that fit this playlist's mood */
-  thumbsUp: Array<TrackKey & { count: number }>;
-  /** Thumbs-down counts for songs that don't fit this playlist's mood (missing in older files) */
+}
+
+/** A song's vote counts. They belong to the song, whatever playlist it's in. */
+type SongVotes = TrackKey & { thumbsUp?: number; thumbsDown?: number };
+
+interface EditsFile {
+  version: 2;
+  playlists: Record<string, PlaylistEdits>;
+  votes: SongVotes[];
+}
+
+/** Version 1 kept vote counts per playlist. */
+interface PlaylistEditsV1 extends PlaylistEdits {
+  thumbsUp?: Array<TrackKey & { count: number }>;
   thumbsDown?: Array<TrackKey & { count: number }>;
 }
 
-type VoteKind = 'thumbsUp' | 'thumbsDown';
-
-interface EditsFile {
-  version: 1;
-  playlists: Record<string, PlaylistEdits>;
-}
+const VOTE_KINDS: VoteKind[] = ['thumbsUp', 'thumbsDown'];
 
 function sameTrack(a: TrackKey, b: TrackKey): boolean {
   return (
@@ -31,9 +38,36 @@ function sameTrack(a: TrackKey, b: TrackKey): boolean {
 }
 
 /**
- * Edits made from the soundboard (removed songs, thumbs-up/down counts), kept in their
- * own writable JSON file so the playlist files can stay read-only and be
- * re-copied without losing them. Keyed by playlist name.
+ * Turn a version 1 file (votes per playlist) into version 2 (votes per song).
+ * Counts for the same song in different playlists are summed. Removals and
+ * moves are kept as they are.
+ */
+function migrate(parsed: { playlists?: Record<string, PlaylistEditsV1>; votes?: SongVotes[] }): EditsFile {
+  const votes: SongVotes[] = [...(parsed.votes ?? [])];
+  const playlists: Record<string, PlaylistEdits> = {};
+  for (const [name, old] of Object.entries(parsed.playlists ?? {})) {
+    const { thumbsUp, thumbsDown, ...rest } = old;
+    for (const kind of VOTE_KINDS) {
+      for (const e of (kind === 'thumbsUp' ? thumbsUp : thumbsDown) ?? []) {
+        let song = votes.find(v => sameTrack(v, e));
+        if (!song) {
+          song = { name: e.name, artists: [...e.artists] };
+          votes.push(song);
+        }
+        song[kind] = (song[kind] ?? 0) + e.count;
+      }
+    }
+    if (rest.removed.length || rest.added?.length) playlists[name] = rest;
+  }
+  return { version: 2, playlists, votes };
+}
+
+/**
+ * Edits made from the soundboard, kept in their own writable JSON file so the
+ * playlist files can stay read-only and be re-copied without losing them.
+ * Removed and moved songs are kept per playlist name; thumbs-up and
+ * thumbs-down counts are kept per song (name and exact artist list), so they
+ * follow the song into any playlist.
  *
  * State lives in memory once loaded. Each change is written to a temp file
  * and renamed into place, and writes are queued one at a time.
@@ -52,13 +86,14 @@ export class TrackEditsStore {
     if (this.data) return this.data;
     this.loading ??= (async () => {
       try {
-        const parsed = JSON.parse(await fs.readFile(this.filePath, 'utf-8')) as Partial<EditsFile>;
-        this.data = { version: 1, playlists: parsed.playlists ?? {} };
+        const parsed = JSON.parse(await fs.readFile(this.filePath, 'utf-8'));
+        this.data = migrate(parsed);
+        if (parsed.version !== 2) await this.persist();
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
           console.warn(`[TrackEditsStore] couldn't read ${this.filePath}; starting empty:`, err);
         }
-        this.data = { version: 1, playlists: {} };
+        this.data ??= { version: 2, playlists: {}, votes: [] };
       }
       return this.data;
     })();
@@ -67,7 +102,7 @@ export class TrackEditsStore {
 
   private async editsFor(playlistName: string): Promise<PlaylistEdits> {
     const data = await this.load();
-    return (data.playlists[playlistName] ??= { removed: [], thumbsUp: [] });
+    return (data.playlists[playlistName] ??= { removed: [] });
   }
 
   /** Write the current state, after any earlier write finishes. */
@@ -84,7 +119,7 @@ export class TrackEditsStore {
 
   /**
    * The playlist with removed songs filtered out, songs moved in appended, and
-   * stored thumbs-up and thumbs-down counts applied.
+   * each song's stored thumbs-up and thumbs-down counts applied.
    *
    * `playlist` must be the playlist file as read from disk. Edits that file
    * already reflects are dropped first (see `prune`), so once the playlists are
@@ -92,19 +127,9 @@ export class TrackEditsStore {
    */
   async apply(playlist: Playlist): Promise<Playlist> {
     const data = await this.load();
-    const edits = data.playlists[playlist.name];
-    if (!edits) return playlist;
-    if (this.prune(edits, playlist)) {
-      if (
-        !edits.removed.length &&
-        !edits.added?.length &&
-        !edits.thumbsUp.length &&
-        !edits.thumbsDown?.length
-      ) {
-        delete data.playlists[playlist.name];
-      }
-      await this.persist();
-    }
+    if (this.prune(data, playlist)) await this.persist();
+
+    const edits = data.playlists[playlist.name] ?? { removed: [] };
     const kept = playlist.tracks.filter(t => !edits.removed.some(r => sameTrack(r, t)));
     const movedIn = (edits.added ?? []).filter(
       a => !kept.some(t => sameTrack(t, a)) && !edits.removed.some(r => sameTrack(r, a))
@@ -112,14 +137,13 @@ export class TrackEditsStore {
     return {
       ...playlist,
       tracks: [...kept, ...movedIn].map(t => {
-        const up = edits.thumbsUp.find(e => sameTrack(e, t));
-        const down = edits.thumbsDown?.find(e => sameTrack(e, t));
-        if (!up && !down) return t;
-        return {
-          ...t,
-          ...(up && { thumbsUp: up.count }),
-          ...(down && { thumbsDown: down.count }),
-        };
+        const song = data.votes.find(v => sameTrack(v, t));
+        if (!song) return t;
+        const out = { ...t };
+        for (const kind of VOTE_KINDS) {
+          if (song[kind] !== undefined) out[kind] = song[kind];
+        }
+        return out;
       }),
     };
   }
@@ -130,32 +154,39 @@ export class TrackEditsStore {
    *
    * - a removal whose song is no longer in the file
    * - a moved-in song the file now contains
-   * - a thumbs-up or thumbs-down count the file already carries, or one for a
-   *   song that is in neither the file nor the moved-in list
+   * - a song's thumbs-up or thumbs-down count that the file already carries
    *
    * Without this, a stale removal would hide the song if the repo ever added it
-   * back.
+   * back. Vote counts are per song, so a count is kept while the song is
+   * missing from this file: it may be in another playlist.
    */
-  private prune(edits: PlaylistEdits, file: Playlist): boolean {
+  private prune(data: EditsFile, file: Playlist): boolean {
+    let changed = false;
     const inFile = (t: TrackKey) => file.tracks.find(f => sameTrack(f, t));
-    const size = () =>
-      edits.removed.length +
-      (edits.added?.length ?? 0) +
-      edits.thumbsUp.length +
-      (edits.thumbsDown?.length ?? 0);
-    const before = size();
 
-    edits.removed = edits.removed.filter(r => inFile(r));
-    if (edits.added) edits.added = edits.added.filter(a => !inFile(a));
-    const keepCount = (kind: VoteKind) => (e: TrackKey & { count: number }) => {
-      const fileTrack = inFile(e);
-      if (fileTrack) return fileTrack[kind] !== e.count;
-      return (edits.added ?? []).some(a => sameTrack(a, e));
-    };
-    edits.thumbsUp = edits.thumbsUp.filter(keepCount('thumbsUp'));
-    if (edits.thumbsDown) edits.thumbsDown = edits.thumbsDown.filter(keepCount('thumbsDown'));
+    const edits = data.playlists[file.name];
+    if (edits) {
+      const before = edits.removed.length + (edits.added?.length ?? 0);
+      edits.removed = edits.removed.filter(r => inFile(r));
+      if (edits.added) edits.added = edits.added.filter(a => !inFile(a));
+      if (edits.removed.length + (edits.added?.length ?? 0) !== before) changed = true;
+      if (!edits.removed.length && !edits.added?.length) delete data.playlists[file.name];
+    }
 
-    return size() !== before;
+    for (const song of data.votes) {
+      const fileTrack = inFile(song);
+      if (!fileTrack) continue;
+      for (const kind of VOTE_KINDS) {
+        if (song[kind] !== undefined && fileTrack[kind] === song[kind]) {
+          delete song[kind];
+          changed = true;
+        }
+      }
+    }
+    const remaining = data.votes.filter(v => v.thumbsUp !== undefined || v.thumbsDown !== undefined);
+    if (remaining.length !== data.votes.length) data.votes = remaining;
+
+    return changed;
   }
 
   private markRemoved(edits: PlaylistEdits, track: TrackKey): void {
@@ -169,9 +200,9 @@ export class TrackEditsStore {
     edits.removed = edits.removed.filter(r => !sameTrack(r, track));
     edits.added ??= [];
     if (!edits.added.some(a => sameTrack(a, track))) {
-      // Votes belong to the old mood, so the song starts fresh here
-      const { thumbsUp: _up, thumbsDown: _down, ...rest } = track;
-      edits.added.push({ ...rest, artists: [...track.artists] });
+      // Counts travel with the song: stored ones are applied by song, and any
+      // seeded by the old playlist file stay on this copy.
+      edits.added.push({ ...track, artists: [...track.artists] });
     }
   }
 
@@ -183,6 +214,7 @@ export class TrackEditsStore {
   /**
    * Move a song from one playlist to another, saved as a single write. Moving it
    * back later restores it in the original playlist (its removal there is cleared).
+   * The song keeps its vote counts.
    */
   async moveTrack(fromPlaylist: string, toPlaylist: string, track: Track): Promise<void> {
     const from = await this.editsFor(fromPlaylist);
@@ -192,26 +224,25 @@ export class TrackEditsStore {
     await this.persist();
   }
 
-  /** Add one thumbs-up, starting from `current` the first time. Returns the new count. */
-  addThumbsUp(playlistName: string, track: TrackKey, current = 0): Promise<number> {
-    return this.addVote('thumbsUp', playlistName, track, current);
+  /** Add one thumbs-up to the song, starting from `current` the first time. Returns the new count. */
+  addThumbsUp(track: TrackKey, current = 0): Promise<number> {
+    return this.addVote('thumbsUp', track, current);
   }
 
-  /** Add one thumbs-down, starting from `current` the first time. Returns the new count. */
-  addThumbsDown(playlistName: string, track: TrackKey, current = 0): Promise<number> {
-    return this.addVote('thumbsDown', playlistName, track, current);
+  /** Add one thumbs-down to the song, starting from `current` the first time. Returns the new count. */
+  addThumbsDown(track: TrackKey, current = 0): Promise<number> {
+    return this.addVote('thumbsDown', track, current);
   }
 
-  private async addVote(kind: VoteKind, playlistName: string, track: TrackKey, current: number): Promise<number> {
-    const edits = await this.editsFor(playlistName);
-    const list = (edits[kind] ??= []);
-    let entry = list.find(e => sameTrack(e, track));
-    if (!entry) {
-      entry = { name: track.name, artists: [...track.artists], count: current };
-      list.push(entry);
+  private async addVote(kind: VoteKind, track: TrackKey, current: number): Promise<number> {
+    const data = await this.load();
+    let song = data.votes.find(v => sameTrack(v, track));
+    if (!song) {
+      song = { name: track.name, artists: [...track.artists] };
+      data.votes.push(song);
     }
-    entry.count += 1;
-    const count = entry.count;
+    const count = (song[kind] ?? current) + 1;
+    song[kind] = count;
     await this.persist();
     return count;
   }

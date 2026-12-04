@@ -21,14 +21,15 @@ export interface Track {
   popularity?: number;
   tags?: string[];
   /**
-   * How many times this song has been thumbs-upped as a good fit for the mood.
-   * Comes from the edits store (or seeds it, if set in the playlist file).
+   * How many times this song has been thumbs-upped. The count belongs to the
+   * song, whatever playlist it's in. Comes from the edits store (or seeds it, if
+   * set in the playlist file).
    */
   thumbsUp?: number;
   /**
-   * How many times this song has been thumbs-downed as a poor fit for the mood.
-   * Count only: it doesn't skip or remove the song. Comes from the edits store
-   * (or seeds it, if set in the playlist file).
+   * How many times this song has been thumbs-downed. Count only: it doesn't
+   * skip or remove the song. Belongs to the song like `thumbsUp`, and comes from
+   * the edits store (or seeds it, if set in the playlist file).
    */
   thumbsDown?: number;
 }
@@ -129,9 +130,10 @@ export class PlaylistService {
   }
 
   /**
-   * Add one thumbs-up to the first track matching `track`, recorded in the edits
-   * store. Every call counts (no per-session limit). Returns the new count, or
-   * null when no track matched.
+   * Add one thumbs-up to the song matching `track`, recorded in the edits store.
+   * The song must be in this playlist, but the count belongs to the song, so it
+   * shows in every playlist that has it. Every call counts (no per-session
+   * limit). Returns the new count, or null when no track matched.
    */
   async thumbsUpTrack(fileName: string, track: Pick<Track, 'name' | 'artists'>): Promise<number | null> {
     const edits = this.requireEdits();
@@ -140,14 +142,14 @@ export class PlaylistService {
       const match = playlist.tracks.find(t => isSameTrack(t, track));
       if (!match) return null;
 
-      return edits.addThumbsUp(playlist.name, track, match.thumbsUp ?? 0);
+      return edits.addThumbsUp(track, match.thumbsUp ?? 0);
     });
   }
 
   /**
-   * Add one thumbs-down to the first track matching `track`, recorded in the
-   * edits store. Every call counts. Returns the new count, or null when no
-   * track matched.
+   * Add one thumbs-down to the song matching `track`, recorded in the edits
+   * store. Like `thumbsUpTrack`, the song must be in this playlist and the count
+   * belongs to the song. Returns the new count, or null when no track matched.
    */
   async thumbsDownTrack(fileName: string, track: Pick<Track, 'name' | 'artists'>): Promise<number | null> {
     const edits = this.requireEdits();
@@ -156,7 +158,7 @@ export class PlaylistService {
       const match = playlist.tracks.find(t => isSameTrack(t, track));
       if (!match) return null;
 
-      return edits.addThumbsDown(playlist.name, track, match.thumbsDown ?? 0);
+      return edits.addThumbsDown(track, match.thumbsDown ?? 0);
     });
   }
 
