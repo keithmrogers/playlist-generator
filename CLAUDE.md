@@ -112,4 +112,14 @@ Each JSON file in `PLAYLIST_FOLDER` must have a `name` field (used as the mood b
 }
 ```
 
-Edits made from the soundboard and Discord are stored in `DATA_FOLDER/track-edits.json` and applied whenever a playlist is loaded (`TrackEditsStore`, `src/services/track-edits.ts`). Removed songs and songs moved to another mood are kept per playlist `name`. Thumbs-up and thumbs-down counts belong to the song (keyed by name + exact artist list), not the playlist: a song shows the same counts in every playlist it's in, and a moved song (hidden in its old playlist, appended to the new one) keeps its counts. Older files with per-playlist counts are migrated on load: the same song's counts are summed, and the file `version` is bumped. Re-copying playlist files keeps edits, except ones the new files already reflect: on load, a removal whose song is gone from the file, a moved-in song the file now has, and a vote count the file already carries are dropped from the store (the campaign repo folds edits into its playlist files and re-copies them). Optional `thumbsUp` and `thumbsDown` numbers on a track in a playlist file seed that song's counts.
+Edits made from the soundboard and Discord are stored in `DATA_FOLDER/track-edits.json` and applied whenever a playlist is loaded (`TrackEditsStore`, `src/services/track-edits.ts`). The file is `version: 2`:
+
+- `playlists`: per playlist `name`, `removed` songs and `added` songs (moved in from another mood). A moved song is hidden in its old playlist and appended to the new one.
+- `votes`: a top-level list, one entry per song (`{ name, artists, thumbsUp?, thumbsDown? }`, matched on name + exact artist list). Counts belong to the song, not the playlist: a song shows the same counts in every playlist it's in, and a moved song keeps its counts.
+
+A version-1 file (counts per playlist) is migrated on load: the same song's counts from different playlists are summed, and the file is rewritten as version 2. Removals and moves carry over unchanged.
+
+Optional `thumbsUp` and `thumbsDown` numbers on a track in a playlist file seed that song's counts. Re-copying playlist files keeps edits, except ones the new files already reflect (the campaign repo folds edits into its playlist files and re-copies them). On load:
+
+- a removal whose song is gone from that playlist's file is dropped, and so is a moved-in song the file now has;
+- a stored count (thumbs-up and thumbs-down checked separately) is dropped only when every playlist file containing the song carries that same count, and the song isn't a moved-in edit in any playlist. Otherwise it is kept, so votes aren't lost from a playlist that wasn't folded in.
