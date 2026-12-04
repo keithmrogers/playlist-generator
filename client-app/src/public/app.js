@@ -376,13 +376,29 @@ moveDialog.addEventListener('click', (e) => {
   if (!inside) moveDialog.close();
 });
 
-// Every tap counts. Requests are sent one at a time so the count only ever moves forward.
+// One thumbs-up per song play (the server keeps the voter set, shared with Discord).
+// Requests are sent one at a time so the count only ever moves forward.
 let thumbsChain = Promise.resolve();
+// The play the 👍 was used on; cleared when the track changes
+let votedPlayKey = null;
+
+function playKey(state) {
+  if (!state?.track) return null;
+  return JSON.stringify([state.playlistName, state.trackIndex, state.track.name, state.track.artists ?? []]);
+}
+
+function applyVoted() {
+  const voted = votedPlayKey !== null && votedPlayKey === playKey(lastState);
+  btnThumbsUp.disabled = voted;
+  btnThumbsUp.classList.toggle('voted', voted);
+  btnThumbsUp.setAttribute('aria-pressed', String(voted));
+}
 
 btnThumbsUp.addEventListener('click', () => {
   const track = lastState?.track;
   const playlistName = activePlaylistName;
-  if (!track || !playlistName) return;
+  if (!track || !playlistName || btnThumbsUp.disabled) return;
+  const key = playKey(lastState);
 
   btnThumbsUp.classList.remove('bumped');
   void btnThumbsUp.offsetWidth;
@@ -396,10 +412,13 @@ btnThumbsUp.addEventListener('click', () => {
         body: JSON.stringify({ name: track.name, artists: track.artists ?? [] }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const { thumbsUp } = await res.json();
-      // Only show it if that song is still the one on screen
-      if (lastState?.track?.name === track.name && activePlaylistName === playlistName) {
-        thumbsCount.textContent = String(thumbsUp);
+      const { thumbsUp, alreadyVoted } = await res.json();
+      // Only show it if that play is still the one on screen
+      if (playKey(lastState) === key) {
+        // alreadyVoted: the count didn't change, so keep what's shown
+        if (!alreadyVoted) thumbsCount.textContent = String(thumbsUp);
+        votedPlayKey = key;
+        applyVoted();
       }
     } catch (err) {
       console.error('Thumbs-up failed', err);
@@ -419,6 +438,7 @@ function connectSSE() {
 }
 
 function updateUI(state) {
+  if (playKey(state) !== playKey(lastState)) votedPlayKey = null;
   lastState = state;
   activePlaylistName = state.playlistName;
   setActiveButton(activePlaylistName);
@@ -465,6 +485,7 @@ function updateUI(state) {
   thumbsCount.textContent = String(state.track?.thumbsUp ?? 0);
   thumbsDown.hidden = !state.track;
   thumbsDownCount.textContent = String(state.track?.thumbsDown ?? 0);
+  applyVoted();
   updateMediaSession(state);
 }
 

@@ -11,6 +11,10 @@ In Discord mode the bot SHALL keep one now-playing message in the built-in text 
 - **WHEN** the track changes
 - **THEN** the same message is edited to show the new song and its counts; no new message is posted
 
+#### Scenario: Burst of state changes
+- **WHEN** several state changes arrive within 300ms
+- **THEN** they produce at most one edit, and no edit is sent if the text and buttons are unchanged
+
 #### Scenario: Message deleted or edit fails
 - **WHEN** the message was deleted or editing it fails
 - **THEN** the bot posts a fresh message and edits that one from then on
@@ -23,8 +27,23 @@ In Discord mode the bot SHALL keep one now-playing message in the built-in text 
 - **WHEN** the browser plays the audio (local mode)
 - **THEN** no now-playing message is posted or edited
 
-### Requirement: One vote per Discord user per song play
-The bot SHALL record 👍 and 👎 button presses as thumbs-up and thumbs-down votes for the song the message was showing, at most one vote per Discord user per play of that song.
+### Requirement: Vote buttons identify their song
+Each button's `custom_id` SHALL name the vote direction, playlist and song, so a press counts for the song the message showed.
+
+#### Scenario: Normal length
+- **WHEN** the encoded id fits in Discord's 100-character limit
+- **THEN** it is `vote:up|down:<playlist>|<song>|<artist>...` with only `%` and `|` escaped, and it decodes back to the same song, including names with `:` or unicode
+
+#### Scenario: Over-long id
+- **WHEN** the encoded id would exceed 100 characters
+- **THEN** it is `vote:<dir>:#<hash>`, resolved from an in-memory table
+
+#### Scenario: Stale hashed button after restart
+- **WHEN** a hashed button is pressed after the process restarted
+- **THEN** nothing is recorded and the user gets an ephemeral "That button is no longer active"
+
+### Requirement: One vote per voter per song play
+Votes from Discord and the soundboard SHALL go through one helper, `castVote()`, with one shared per-play voter set: Discord users as `discord:<userId>`, the soundboard as `soundboard`. Each voter gets at most one vote (either direction) per play of a song.
 
 #### Scenario: First vote
 - **WHEN** a user presses 👍 or 👎 for the song that is playing
@@ -34,9 +53,13 @@ The bot SHALL record 👍 and 👎 button presses as thumbs-up and thumbs-down v
 - **WHEN** the same user presses either button again while that song is still playing
 - **THEN** the counts do not change and the user gets an ephemeral "You already voted on this song"
 
+#### Scenario: Soundboard votes share the set
+- **WHEN** the soundboard 👍 is used twice during one play
+- **THEN** the first vote counts and the second returns `alreadyVoted: true` with the count unchanged; Discord users still get their own vote
+
 #### Scenario: Next play
-- **WHEN** the track changes
-- **THEN** the set of users who voted is cleared
+- **WHEN** the track changes, or the same song starts again
+- **THEN** the set of voters is cleared
 
 #### Scenario: Vote for a song that is no longer playing
 - **WHEN** a press arrives for a song other than the one playing (the button's `custom_id` names the song and playlist)
@@ -45,6 +68,10 @@ The bot SHALL record 👍 and 👎 button presses as thumbs-up and thumbs-down v
 #### Scenario: Thumbs-down is a count only
 - **WHEN** a song gets thumbs-down votes
 - **THEN** nothing is skipped or removed; the count is stored in `track-edits.json` and shown in the soundboard
+
+#### Scenario: Counts belong to the song
+- **WHEN** a song with votes is moved to another mood, or is in more than one playlist
+- **THEN** it shows the same 👍/👎 counts everywhere
 
 ### Requirement: Vote handling never disturbs playback
 The bot SHALL acknowledge each button press within 3 seconds and SHALL contain handler errors.

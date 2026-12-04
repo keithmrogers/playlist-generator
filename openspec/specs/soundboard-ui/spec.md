@@ -73,6 +73,10 @@ The UI SHALL show the current song's thumbs-up and thumbs-down counts in the now
 - **WHEN** a track is playing
 - **THEN** the 👍 button shows its thumbs-up count and a 👎 count is shown next to it
 
+#### Scenario: One thumbs-up per song play
+- **WHEN** the user taps 👍 and the server counts it, or returns `alreadyVoted: true`
+- **THEN** the button shows as voted and is disabled until the track changes; with `alreadyVoted: true` the displayed count is left as is
+
 #### Scenario: Thumbs-down is display only
 - **WHEN** the user taps the 👎 count
 - **THEN** nothing happens; thumbs-down votes are cast from the Discord now-playing message

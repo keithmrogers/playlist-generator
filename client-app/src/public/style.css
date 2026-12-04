@@ -390,6 +390,13 @@ footer#now-playing {
   white-space: nowrap;
 }
 
+/* Already voted on this play: one thumbs-up per song play */
+.thumbs-btn.voted {
+  background: var(--accent);
+  cursor: default;
+  opacity: 0.75;
+}
+
 .thumbs-btn.bumped {
   animation: thumbs-bump 0.25s ease-out;
 }
