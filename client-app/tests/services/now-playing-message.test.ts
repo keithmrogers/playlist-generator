@@ -46,6 +46,15 @@ describe('custom_id', () => {
     expect(decodeVoteId(id)).toEqual({ direction: 'down', target });
   });
 
+  it('round-trips a playlist or song whose name starts with "#"', () => {
+    const target = { playlistName: '#1 Tavern', track: { name: '#hashtag # song', artists: ['#A'] } };
+    const id = encodeVoteId('up', target);
+    expect(id).toBe('vote:up:%231 Tavern|%23hashtag %23 song|%23A');
+    expect(decodeVoteId(id)).toEqual({ direction: 'up', target });
+    const literal = { playlistName: 'Tavern', track: { name: 'Song %23 %7C %25', artists: [] } };
+    expect(decodeVoteId(encodeVoteId('down', literal))).toEqual({ direction: 'down', target: literal });
+  });
+
   it('rejects ids that are not votes', () => {
     expect(decodeVoteId('other:up:a|b')).toBeNull();
     expect(decodeVoteId('vote:sideways:a|b')).toBeNull();
@@ -191,6 +200,41 @@ describe('NowPlayingSync', () => {
     sync.update(playing(song), true);
     await settle();
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('Missing Access'));
+    warn.mockRestore();
+  });
+
+  it('retries a failed post on the next state change, even if the view is the same', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    poster.postOrEditNowPlaying.mockImplementationOnce(async () => { throw new Error('Service Unavailable'); });
+    const sync = new NowPlayingSync(poster, 100);
+    sync.update(playing(song), true);
+    await settle();
+    expect(poster.postOrEditNowPlaying).toHaveBeenCalledTimes(1);
+
+    // same view (e.g. a pause/resume): still not on Discord, so try again
+    sync.update(playing(song, { playerStatus: 'paused' }), true);
+    await settle();
+    expect(poster.postOrEditNowPlaying).toHaveBeenCalledTimes(2);
+
+    // now it's sent: an unchanged view isn't sent again
+    sync.update(playing(song), true);
+    await settle();
+    expect(poster.postOrEditNowPlaying).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
+  });
+
+  it('retries a failed clear on the next state change', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const stopped = { playlistName: null, track: null, playerStatus: 'idle', loading: false };
+    const sync = new NowPlayingSync(poster, 100);
+    sync.update(playing(song), true);
+    await settle();
+    poster.clearNowPlaying.mockImplementationOnce(async () => { throw new Error('rate limited'); });
+    sync.update(stopped, true);
+    await settle();
+    sync.update(stopped, true);
+    await settle();
+    expect(poster.clearNowPlaying).toHaveBeenCalledTimes(2);
     warn.mockRestore();
   });
 

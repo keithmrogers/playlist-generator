@@ -72,14 +72,15 @@ export function nothingPlayingView(): NowPlayingView {
   return { content: NOTHING_PLAYING, buttons: [] };
 }
 
-// Fields are joined with `|`. Only `%` and `|` are escaped, so unicode stays
-// one character each and as much as possible fits in Discord's 100 characters.
+// Fields are joined with `|`. Only `%`, `|` and `#` are escaped, so unicode
+// stays one character each and as much as possible fits in Discord's 100
+// characters. Escaping `#` means a payload never starts with the hash marker.
 function escapeField(field: string): string {
-  return field.replace(/%/g, '%25').replace(/\|/g, '%7C');
+  return field.replace(/%/g, '%25').replace(/\|/g, '%7C').replace(/#/g, '%23');
 }
 
 function unescapeField(field: string): string {
-  return field.replace(/%7C/g, '|').replace(/%25/g, '%');
+  return field.replace(/%23/g, '#').replace(/%7C/g, '|').replace(/%25/g, '%');
 }
 
 function targetHash(target: VoteTarget): string {
@@ -257,7 +258,9 @@ export class NowPlayingSync {
             await this.poster.clearNowPlaying();
           }
         } catch (err: any) {
+          // Leave `sent` as it was, so the next state change tries again.
           console.warn(`[NowPlaying] Failed to update the Discord message: ${String(err?.message ?? err)}`);
+          break;
         }
         this.sent = view;
       }

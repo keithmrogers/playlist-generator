@@ -4,6 +4,13 @@ import { joinVoiceChannel, createAudioPlayer, AudioPlayer, AudioResource, VoiceC
 import { NOTHING_PLAYING } from './now-playing-message.js';
 import type { NowPlayingPoster, NowPlayingView } from './now-playing-message.js';
 
+/** Discord's "Unknown Message" error code: the message was deleted. */
+const UNKNOWN_MESSAGE = 10008;
+
+function isUnknownMessage(err: unknown): boolean {
+  return (err as { code?: unknown } | null)?.code === UNKNOWN_MESSAGE;
+}
+
 /** A press of one of the now-playing message's buttons. */
 export interface ButtonPress {
   customId: string;
@@ -70,7 +77,11 @@ export class DiscordService implements NowPlayingPoster {
     return { content: view.content, components, allowedMentions: { parse: [] } };
   }
 
-  /** Edit the session's now-playing message, or post a new one if there's none or the edit fails. */
+  /**
+   * Edit the session's now-playing message, or post a new one if there's none
+   * or it was deleted. Other edit errors (rate limit, network) are thrown and the
+   * message is kept, so the caller can try again.
+   */
   public async postOrEditNowPlaying(view: NowPlayingView): Promise<void> {
     const channel = await this.textChannel();
     const payload = this.messagePayload(view);
@@ -78,22 +89,27 @@ export class DiscordService implements NowPlayingPoster {
       try {
         await channel.messages.edit(this.nowPlayingMessageId, payload);
         return;
-      } catch {
-        this.nowPlayingMessageId = undefined;   // deleted, or not editable: post a fresh one
+      } catch (err) {
+        if (!isUnknownMessage(err)) throw err;
+        this.nowPlayingMessageId = undefined;   // deleted: post a fresh one
       }
     }
     const message = await channel.send(payload);
     this.nowPlayingMessageId = message.id;
   }
 
-  /** Edit the now-playing message to "Nothing playing" with no buttons. No-op if there isn't one. */
+  /**
+   * Edit the now-playing message to "Nothing playing" with no buttons. No-op if
+   * there isn't one, or it was deleted. Other errors are thrown and the message kept.
+   */
   public async clearNowPlaying(): Promise<void> {
     const id = this.nowPlayingMessageId;
     if (!id) return;
     try {
       const channel = await this.textChannel();
       await channel.messages.edit(id, this.messagePayload({ content: NOTHING_PLAYING, buttons: [] }));
-    } catch {
+    } catch (err) {
+      if (!isUnknownMessage(err)) throw err;
       this.nowPlayingMessageId = undefined;
     }
   }

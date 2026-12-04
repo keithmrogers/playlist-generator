@@ -90,16 +90,42 @@ describe('DiscordService now-playing message', () => {
     expect(channel.messages.edit).toHaveBeenCalledWith('m1', expect.objectContaining({ content: '**Next** — B' }));
   });
 
-  it('posts a fresh message when the edit fails (e.g. it was deleted)', async () => {
+  it('posts a fresh message when the old one was deleted (Unknown Message)', async () => {
     const discord = new DiscordService('token', 'voice-1');
     await discord.postOrEditNowPlaying(view);
-    channel.messages.edit.mockImplementationOnce(async () => { throw new Error('Unknown Message'); });
+    channel.messages.edit.mockImplementationOnce(async () => { throw Object.assign(new Error('Unknown Message'), { code: 10008 }); });
     channel.send.mockImplementationOnce(async () => ({ id: 'm2' }));
     await discord.postOrEditNowPlaying(view);
     expect(channel.send).toHaveBeenCalledTimes(2);
 
     await discord.clearNowPlaying();
     expect(channel.messages.edit).toHaveBeenLastCalledWith('m2', expect.objectContaining({ content: 'Nothing playing', components: [] }));
+  });
+
+  it('keeps the message and throws on other edit errors (rate limit, network)', async () => {
+    const discord = new DiscordService('token', 'voice-1');
+    await discord.postOrEditNowPlaying(view);
+    channel.messages.edit.mockImplementationOnce(async () => { throw Object.assign(new Error('You are being rate limited'), { code: 429 }); });
+    await expect(discord.postOrEditNowPlaying(view)).rejects.toThrow('rate limited');
+    expect(channel.send).toHaveBeenCalledTimes(1);
+
+    await discord.postOrEditNowPlaying(view);
+    expect(channel.messages.edit).toHaveBeenLastCalledWith('m1', expect.anything());
+    expect(channel.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('clearNowPlaying keeps the message on other errors and forgets it once deleted', async () => {
+    const discord = new DiscordService('token', 'voice-1');
+    await discord.postOrEditNowPlaying(view);
+    channel.messages.edit.mockImplementationOnce(async () => { throw new Error('socket hang up'); });
+    await expect(discord.clearNowPlaying()).rejects.toThrow('socket hang up');
+    channel.messages.edit.mockImplementationOnce(async () => { throw Object.assign(new Error('Unknown Message'), { code: 10008 }); });
+    await discord.clearNowPlaying();
+    expect(channel.messages.edit).toHaveBeenCalledTimes(2);
+
+    // forgotten: the next song posts a fresh message
+    await discord.postOrEditNowPlaying(view);
+    expect(channel.send).toHaveBeenCalledTimes(2);
   });
 
   it('clearNowPlaying does nothing without a message', async () => {
