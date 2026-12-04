@@ -294,6 +294,22 @@ export class PlaybackState {
     return found;
   }
 
+  /**
+   * Record a track's thumbs-down count (already saved in the edits store) on the
+   * live queue so SSE clients see it. Returns false if the track isn't queued.
+   */
+  setThumbsDown(track: Pick<Track, 'name' | 'artists'>, count: number): boolean {
+    let found = false;
+    for (const t of [...this.tracks, ...(this.playlist?.tracks ?? [])]) {
+      if (isSameTrack(t, track)) {
+        t.thumbsDown = count;
+        found = true;
+      }
+    }
+    if (found) this.broadcast();
+    return found;
+  }
+
   pause(): void {
     if (!this.playlist) throw new Error('No active playlist');
     this.discord.pause();

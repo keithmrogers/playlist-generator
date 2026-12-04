@@ -21,10 +21,17 @@ export interface Track {
   popularity?: number;
   tags?: string[];
   /**
-   * How many times this song has been thumbs-upped as a good fit for the mood.
-   * Comes from the edits store (or seeds it, if set in the playlist file).
+   * How many times this song has been thumbs-upped. The count belongs to the
+   * song, whatever playlist it's in. Comes from the edits store (or seeds it, if
+   * set in the playlist file).
    */
   thumbsUp?: number;
+  /**
+   * How many times this song has been thumbs-downed. Count only: it doesn't
+   * skip or remove the song. Belongs to the song like `thumbsUp`, and comes from
+   * the edits store (or seeds it, if set in the playlist file).
+   */
+  thumbsDown?: number;
 }
 
 export interface Playlist {
@@ -39,6 +46,17 @@ export function isSameTrack(a: Pick<Track, 'name' | 'artists'>, b: Pick<Track, '
     a.name === b.name &&
     a.artists.length === b.artists.length &&
     a.artists.every((artist, i) => artist === b.artists[i])
+  );
+}
+
+/** A `tracks` array whose every track has a string name and an artists array. */
+function isPlaylistShape(v: unknown): v is Playlist {
+  if (typeof v !== 'object' || v === null) return false;
+  const p = v as Partial<Playlist>;
+  return (
+    typeof p.name === 'string' &&
+    Array.isArray(p.tracks) &&
+    p.tracks.every(t => typeof t === 'object' && t !== null && typeof t.name === 'string' && Array.isArray(t.artists))
   );
 }
 
@@ -101,7 +119,31 @@ export class PlaylistService {
     const filePath = path.join(this.playlistsDir, fileName);
     const data = await fs.readFile(filePath, 'utf-8');
     const playlist = JSON.parse(data) as Playlist;
-    return this.edits ? this.edits.apply(playlist) : playlist;
+    if (!this.edits) return playlist;
+    // Other files only matter for reconciling vote counts, so skip reading them when there are none
+    const allFiles = (await this.edits.hasVotes()) ? await this.readAllFiles() : undefined;
+    return this.edits.apply(playlist, allFiles);
+  }
+
+  /**
+   * Every playlist file as read from disk, so the edits store can tell whether
+   * all of them already carry a song's vote counts. Undefined if any can't be
+   * read or isn't shaped like a playlist, in which case the store keeps its
+   * counts. A bad file isn't skipped, since it might hold a copy of the song
+   * without the count.
+   */
+  private async readAllFiles(): Promise<Playlist[] | undefined> {
+    try {
+      const files = await fs.readdir(this.playlistsDir);
+      const playlists = await Promise.all(
+        files
+          .filter(f => f.endsWith('.json'))
+          .map(async f => JSON.parse(await fs.readFile(path.join(this.playlistsDir, f), 'utf-8')) as unknown)
+      );
+      return playlists.every(isPlaylistShape) ? playlists : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   /**
@@ -123,9 +165,10 @@ export class PlaylistService {
   }
 
   /**
-   * Add one thumbs-up to the first track matching `track`, recorded in the edits
-   * store. Every call counts (no per-session limit). Returns the new count, or
-   * null when no track matched.
+   * Add one thumbs-up to the song matching `track`, recorded in the edits store.
+   * The song must be in this playlist, but the count belongs to the song, so it
+   * shows in every playlist that has it. Every call counts (no per-session
+   * limit). Returns the new count, or null when no track matched.
    */
   async thumbsUpTrack(fileName: string, track: Pick<Track, 'name' | 'artists'>): Promise<number | null> {
     const edits = this.requireEdits();
@@ -134,7 +177,23 @@ export class PlaylistService {
       const match = playlist.tracks.find(t => isSameTrack(t, track));
       if (!match) return null;
 
-      return edits.addThumbsUp(playlist.name, track, match.thumbsUp ?? 0);
+      return edits.addThumbsUp(track, match.thumbsUp ?? 0);
+    });
+  }
+
+  /**
+   * Add one thumbs-down to the song matching `track`, recorded in the edits
+   * store. Like `thumbsUpTrack`, the song must be in this playlist and the count
+   * belongs to the song. Returns the new count, or null when no track matched.
+   */
+  async thumbsDownTrack(fileName: string, track: Pick<Track, 'name' | 'artists'>): Promise<number | null> {
+    const edits = this.requireEdits();
+    return this.withEditLock(async () => {
+      const playlist = await this.loadPlaylist(fileName);
+      const match = playlist.tracks.find(t => isSameTrack(t, track));
+      if (!match) return null;
+
+      return edits.addThumbsDown(track, match.thumbsDown ?? 0);
     });
   }
 
