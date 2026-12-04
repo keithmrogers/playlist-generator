@@ -1,7 +1,16 @@
-import { Client, GatewayIntentBits, VoiceBasedChannel } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, Client, GatewayIntentBits, MessageFlags, VoiceBasedChannel } from 'discord.js';
+import type { Interaction } from 'discord.js';
 import { joinVoiceChannel, createAudioPlayer, AudioPlayer, AudioResource, VoiceConnection, AudioPlayerStatus, getVoiceConnection, VoiceConnectionStatus, entersState } from '@discordjs/voice';
+import { NOTHING_PLAYING } from './now-playing-message.js';
+import type { NowPlayingPoster, NowPlayingView } from './now-playing-message.js';
 
-export class DiscordService {
+/** A press of one of the now-playing message's buttons. */
+export interface ButtonPress {
+  customId: string;
+  userId: string;
+}
+
+export class DiscordService implements NowPlayingPoster {
   private lastPlayerStatus?: AudioPlayerStatus;
   private lastPlayerError?: string;
   private client: Client;
@@ -11,11 +20,82 @@ export class DiscordService {
   private guildId?: string;
   /** Called when the voice connection is lost (kicked, network drop, etc.) */
   public onDisconnect?: () => void;
+  /**
+   * Called when someone presses a now-playing button. The interaction is already
+   * deferred (ephemeral); the returned text is the reply only they see.
+   */
+  public onButton?: (press: ButtonPress) => Promise<string>;
+  /** The session's now-playing message in the voice channel's text chat. */
+  private nowPlayingMessageId?: string;
 
   constructor(token: string, channelId: string) {
     this.token = token;
     this.client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates] });
     this.channelId = channelId;
+    this.client.on('interactionCreate', (interaction) => {
+      this.handleInteraction(interaction).catch(() => {});
+    });
+  }
+
+  /** Acknowledge a button press within Discord's 3 seconds, then reply. Never throws. */
+  private async handleInteraction(interaction: Interaction): Promise<void> {
+    if (!interaction.isButton() || !this.onButton) return;
+    try {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      const reply = await this.onButton({ customId: interaction.customId, userId: interaction.user.id });
+      await interaction.editReply(reply);
+    } catch (err: any) {
+      console.warn(`[DiscordService] Button press failed: ${String(err?.message ?? err)}`);
+      try {
+        if (interaction.deferred) await interaction.editReply('Sorry, that vote was not saved');
+      } catch { /* interaction expired */ }
+    }
+  }
+
+  /** The voice channel's built-in text chat. */
+  private async textChannel() {
+    const channel = await this.client.channels.fetch(this.channelId);
+    if (!channel?.isTextBased() || !('send' in channel)) {
+      throw new Error('The voice channel has no text chat');
+    }
+    return channel;
+  }
+
+  private messagePayload(view: NowPlayingView) {
+    const components = view.buttons.length
+      ? [new ActionRowBuilder<ButtonBuilder>().addComponents(
+        view.buttons.map(b => new ButtonBuilder().setCustomId(b.customId).setLabel(b.label).setStyle(ButtonStyle.Secondary)),
+      )]
+      : [];
+    return { content: view.content, components, allowedMentions: { parse: [] } };
+  }
+
+  /** Edit the session's now-playing message, or post a new one if there's none or the edit fails. */
+  public async postOrEditNowPlaying(view: NowPlayingView): Promise<void> {
+    const channel = await this.textChannel();
+    const payload = this.messagePayload(view);
+    if (this.nowPlayingMessageId) {
+      try {
+        await channel.messages.edit(this.nowPlayingMessageId, payload);
+        return;
+      } catch {
+        this.nowPlayingMessageId = undefined;   // deleted, or not editable: post a fresh one
+      }
+    }
+    const message = await channel.send(payload);
+    this.nowPlayingMessageId = message.id;
+  }
+
+  /** Edit the now-playing message to "Nothing playing" with no buttons. No-op if there isn't one. */
+  public async clearNowPlaying(): Promise<void> {
+    const id = this.nowPlayingMessageId;
+    if (!id) return;
+    try {
+      const channel = await this.textChannel();
+      await channel.messages.edit(id, this.messagePayload({ content: NOTHING_PLAYING, buttons: [] }));
+    } catch {
+      this.nowPlayingMessageId = undefined;
+    }
   }
 
   async connect(): Promise<void> {

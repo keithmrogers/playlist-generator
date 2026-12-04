@@ -60,6 +60,7 @@ export class PlaybackState {
   private currentIndex = 0;
   private prevPlayerStatus: AudioPlayerStatus | undefined;
   private sseClients = new Set<Response>();
+  private listeners = new Set<(state: NowPlayingState) => void>();
   private pollInterval: ReturnType<typeof setInterval>;
   private advancing = false;
   private loading = false;
@@ -349,10 +350,27 @@ export class PlaybackState {
     this.sseClients.delete(res);
   }
 
+  /**
+   * Call `listener` with the state on every change pushed to SSE clients (e.g.
+   * the Discord now-playing message). Returns a function that removes it.
+   */
+  onChange(listener: (state: NowPlayingState) => void): () => void {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
   private broadcast(): void {
-    const data = JSON.stringify(this.getState());
+    const state = this.getState();
+    const data = JSON.stringify(state);
     for (const client of this.sseClients) {
       client.write(`data: ${data}\n\n`);
+    }
+    for (const listener of this.listeners) {
+      try {
+        listener(state);
+      } catch (err: any) {
+        console.warn(`[PlaybackState] State listener failed: ${String(err?.message ?? err)}`);
+      }
     }
   }
 

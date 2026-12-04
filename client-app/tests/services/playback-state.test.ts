@@ -332,4 +332,39 @@ describe('PlaybackState — local mode methods', () => {
       state.destroy();
     });
   });
+
+  describe('onChange', () => {
+    it('calls listeners with the same state SSE clients get, until removed', async () => {
+      const state = new PlaybackState(mockDiscord as any);
+      const seen: any[] = [];
+      const off = state.onChange((s: any) => seen.push(s));
+      const sse: any[] = [];
+      state.addSSEClient({ write: (d: string) => sse.push(JSON.parse(d.replace('data: ', ''))) } as any);
+
+      await state.loadLocalMode({ ...testPlaylist, tracks: testPlaylist.tracks.map(t => ({ ...t })) });
+      state.setThumbsUp(state.getState().track, 5);
+
+      expect(seen).toHaveLength(2);
+      expect(JSON.parse(JSON.stringify(seen[1]))).toEqual(sse[sse.length - 1]);
+      expect(seen[1].track.thumbsUp).toBe(5);
+
+      off();
+      state.skipLocalMode();
+      expect(seen).toHaveLength(2);
+      state.destroy();
+    });
+
+    it('keeps broadcasting when a listener throws', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const state = new PlaybackState(mockDiscord as any);
+      const after = jest.fn();
+      state.onChange(() => { throw new Error('boom'); });
+      state.onChange(after);
+      await state.loadLocalMode({ ...testPlaylist, tracks: testPlaylist.tracks.map(t => ({ ...t })) });
+      expect(after).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('boom'));
+      warn.mockRestore();
+      state.destroy();
+    });
+  });
 });

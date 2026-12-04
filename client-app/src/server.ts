@@ -8,6 +8,8 @@ import { PlaybackState } from './playback-state.js';
 import { YouTubeService } from './services/youtube-service.js';
 import { AudioCache } from './services/audio-cache.js';
 import { TrackEditsStore } from './services/track-edits.js';
+import { NowPlayingSync, castVote, handleVoteButton } from './services/now-playing-message.js';
+import type { VoteDeps } from './services/now-playing-message.js';
 import { DATA_FOLDER, PLAYLIST_FOLDER } from './config.js';
 
 const token = process.env['DISCORD_TOKEN'];
@@ -33,6 +35,11 @@ let discordLoggedIn = false;
 let discordVoiceConnected = false;
 const app = express();
 
+// The now-playing message with 👍/👎 buttons in the voice channel's text chat.
+// It follows the same state as SSE, and only shows songs Discord is playing.
+const nowPlaying = new NowPlayingSync(discord);
+playback.onChange(state => nowPlaying.update(state, discordVoiceConnected));
+
 discord.onDisconnect = () => {
   if (discordVoiceConnected) {
     discordVoiceConnected = false;
@@ -57,6 +64,11 @@ async function findPlaylist(name: string) {
   return (await findPlaylistFile(name))?.playlist ?? null;
 }
 
+// Thumbs-up/down go through one path, from the soundboard or Discord buttons.
+const voteDeps: VoteDeps = { findPlaylistFile, playlists, playback };
+
+discord.onButton = (press) => handleVoteButton(press, nowPlaying.votes, voteDeps);
+
 // --- Routes ---
 
 app.post('/connect-discord', async (_req, res) => {
@@ -79,6 +91,7 @@ app.post('/connect-discord', async (_req, res) => {
 app.post('/disconnect-discord', (_req, res) => {
   discord.disconnectVoice();
   discordVoiceConnected = false;
+  nowPlaying.update(playback.getState(), false);
   res.json({ ok: true });
 });
 
@@ -219,7 +232,8 @@ app.post('/playlists/:name/tracks/move', async (req, res) => {
   }
 });
 
-// Add a thumbs-up to a track (every call counts). Body: { name, artists }.
+// Add a thumbs-up to a track, once per play of the song that's playing now
+// (shared with Discord listeners); other songs always count. Body: { name, artists }.
 app.post('/playlists/:name/tracks/thumbs-up', async (req, res) => {
   const { name, artists } = req.body ?? {};
   if (typeof name !== 'string' || !Array.isArray(artists) || !artists.every(a => typeof a === 'string')) {
@@ -227,22 +241,18 @@ app.post('/playlists/:name/tracks/thumbs-up', async (req, res) => {
     return;
   }
 
-  const found = await findPlaylistFile(req.params['name']!);
-  if (!found) {
-    res.status(404).json({ error: `Playlist "${req.params['name']}" not found` });
-    return;
-  }
-
   try {
-    const thumbsUp = await playlists.thumbsUpTrack(found.file, { name, artists });
-    if (thumbsUp === null) {
-      res.status(404).json({ error: `Track "${name}" not found in "${found.playlist.name}"` });
+    const target = { playlistName: req.params['name']!, track: { name, artists } };
+    const result = await castVote(nowPlaying.votes, voteDeps, 'soundboard', target, 'up');
+    if (result.status === 'no-playlist') {
+      res.status(404).json({ error: `Playlist "${req.params['name']}" not found` });
       return;
     }
-    if (playback.getState().playlistName === found.playlist.name) {
-      playback.setThumbsUp({ name, artists }, thumbsUp);
+    if (result.status === 'no-track') {
+      res.status(404).json({ error: `Track "${name}" not found in "${result.playlistName}"` });
+      return;
     }
-    res.json({ ok: true, thumbsUp });
+    res.json({ ok: true, thumbsUp: result.count, alreadyVoted: result.status === 'already-voted' });
   } catch (err: any) {
     res.status(500).json({ error: String(err.message ?? err) });
   }
@@ -324,6 +334,7 @@ app.get('/status', (req, res) => {
 const server = app.listen(PORT);
 
 process.on('SIGTERM', () => {
+  nowPlaying.destroy();
   playback.destroy();
   localAudio.clear();
   discord.destroy();
