@@ -75,7 +75,7 @@ The UI SHALL show the current song's thumbs-up and thumbs-down counts in the now
 
 #### Scenario: One thumbs-up per song play
 - **WHEN** the user taps 👍 and the server counts it, or returns `alreadyVoted: true`
-- **THEN** the button shows as voted and is disabled until a new play starts (the song changes, or the same song starts again); with `alreadyVoted: true` the displayed count is left as is
+- **THEN** the button shows as voted and is disabled until a new play starts (the song changes, or in Discord mode the same song starts again; local mode doesn't signal a restart, so the lock lasts until the song changes); with `alreadyVoted: true` the displayed count is left as is
 
 #### Scenario: Thumbs-down is display only
 - **WHEN** the user taps the 👎 count

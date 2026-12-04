@@ -19,9 +19,13 @@ In Discord mode the bot SHALL keep one now-playing message in the built-in text 
 - **WHEN** the process restarts (the message id is kept in memory only)
 - **THEN** the next playback start posts a new message; buttons on the old message that aren't hashed still record votes
 
-#### Scenario: Message deleted or edit fails
-- **WHEN** the message was deleted or editing it fails
+#### Scenario: Message deleted
+- **WHEN** editing the message fails with Discord error 10008 (Unknown Message)
 - **THEN** the bot posts a fresh message and edits that one from then on
+
+#### Scenario: Other edit error
+- **WHEN** editing the message (including the "Nothing playing" edit) fails with any other error, such as a rate limit or network error
+- **THEN** the error is logged, no new message is posted, the message is kept, and the edit is retried on the next state change
 
 #### Scenario: Playback stops
 - **WHEN** playback is idle or stopped, or voice disconnects
@@ -36,7 +40,7 @@ Each button's `custom_id` SHALL name the vote direction, playlist and song, so a
 
 #### Scenario: Normal length
 - **WHEN** the encoded id fits in Discord's 100-character limit
-- **THEN** it is `vote:up|down:<playlist>|<song>|<artist>...` with only `%` and `|` escaped, and it decodes back to the same song, including names with `:` or unicode
+- **THEN** it is `vote:up|down:<playlist>|<song>|<artist>...` with only `%`, `|` and `#` escaped (`%25`, `%7C`, `%23`, so a payload never starts with `#`), and it decodes back to the same song, including names with `:` or unicode
 
 #### Scenario: Over-long id
 - **WHEN** the encoded id would exceed 100 characters
@@ -62,7 +66,7 @@ Votes from Discord and the soundboard SHALL go through one helper, `castVote()`,
 - **THEN** the first vote counts and the second returns `alreadyVoted: true` with the count unchanged; Discord users still get their own vote
 
 #### Scenario: Next play
-- **WHEN** the track changes, or the same song starts again
+- **WHEN** the track changes, or (in Discord mode) the same song starts again
 - **THEN** the set of voters is cleared
 
 #### Scenario: Vote for a song that is no longer playing
