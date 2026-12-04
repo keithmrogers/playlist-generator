@@ -103,6 +103,7 @@ describe('PlaylistService', () => {
         removeTrack: jest.fn(async () => {}),
         addThumbsUp: jest.fn(async (_track: any, current: number) => current + 1),
         addThumbsDown: jest.fn(async (_track: any, current: number) => current + 1),
+        hasVotes: jest.fn(async () => true),
       };
       const { PlaylistService } = await import('../../src/services/playlist-service.js');
       service = new PlaylistService(mockPlaylistsDir, edits);
@@ -122,6 +123,37 @@ describe('PlaylistService', () => {
 
       await service.loadPlaylist('test-playlist.json');
 
+      expect(edits.apply).toHaveBeenCalledWith(testPlaylist, undefined);
+    });
+
+    it('loadPlaylist passes no file list when a JSON file isn\'t shaped like a playlist', async () => {
+      mockFs.readdir.mockResolvedValue(['test-playlist.json', 'notes.json'] as never);
+      mockFs.readFile.mockImplementation((async (p: string) =>
+        p.endsWith('notes.json') ? JSON.stringify({ hello: 1 }) : JSON.stringify(testPlaylist)) as any);
+
+      await service.loadPlaylist('test-playlist.json');
+
+      expect(edits.apply).toHaveBeenCalledWith(testPlaylist, undefined);
+    });
+
+    it('loadPlaylist passes no file list when a track has no artists array', async () => {
+      const badTrack = { name: 'Other', tracks: [{ name: 'No Artists' }] };
+      mockFs.readdir.mockResolvedValue(['test-playlist.json', 'other.json'] as never);
+      mockFs.readFile.mockImplementation((async (p: string) =>
+        p.endsWith('other.json') ? JSON.stringify(badTrack) : JSON.stringify(testPlaylist)) as any);
+
+      await service.loadPlaylist('test-playlist.json');
+
+      expect(edits.apply).toHaveBeenCalledWith(testPlaylist, undefined);
+    });
+
+    it('loadPlaylist skips reading the other playlist files when the store has no votes', async () => {
+      edits.hasVotes.mockResolvedValue(false);
+
+      await service.loadPlaylist('test-playlist.json');
+
+      expect(mockFs.readdir).not.toHaveBeenCalled();
+      expect(mockFs.readFile).toHaveBeenCalledTimes(1);
       expect(edits.apply).toHaveBeenCalledWith(testPlaylist, undefined);
     });
 

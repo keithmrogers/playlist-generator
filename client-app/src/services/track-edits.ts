@@ -1,4 +1,4 @@
-import { promises as fs } from 'fs';
+import { promises as fs, constants as fsConstants } from 'fs';
 import path from 'path';
 import type { Playlist, Track } from './playlist-service.js';
 
@@ -34,6 +34,27 @@ function sameTrack(a: TrackKey, b: TrackKey): boolean {
     a.name === b.name &&
     a.artists.length === b.artists.length &&
     a.artists.every((artist, i) => artist === b.artists[i])
+  );
+}
+
+// Shape checks on parsed JSON, so `migrate` and `prune` can't throw on a bad file
+const isObject = (v: any): boolean => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isTrackKey = (v: any): boolean => isObject(v) && typeof v.name === 'string' && Array.isArray(v.artists);
+const isTrackList = (v: any): boolean => Array.isArray(v) && v.every(isTrackKey);
+const isOptionalTrackList = (v: any): boolean => v === undefined || isTrackList(v);
+
+/** Enough of a version 1 or 2 edits file that `migrate` can't throw on it. */
+function isEditsFileShape(v: any): boolean {
+  if (!isObject(v) || !isOptionalTrackList(v.votes)) return false;
+  if (v.playlists === undefined) return true;
+  if (!isObject(v.playlists)) return false;
+  return Object.values(v.playlists).every(
+    (e: any) =>
+      isObject(e) &&
+      isTrackList(e.removed) &&
+      isOptionalTrackList(e.added) &&
+      isOptionalTrackList(e.thumbsUp) &&
+      isOptionalTrackList(e.thumbsDown)
   );
 }
 
@@ -85,19 +106,88 @@ export class TrackEditsStore {
   private async load(): Promise<EditsFile> {
     if (this.data) return this.data;
     this.loading ??= (async () => {
-      try {
-        const parsed = JSON.parse(await fs.readFile(this.filePath, 'utf-8'));
-        this.data = migrate(parsed);
-        if (parsed.version !== 2) await this.persist();
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-          console.warn(`[TrackEditsStore] couldn't read ${this.filePath}; starting empty:`, err);
-        }
-        this.data ??= { version: 2, playlists: {}, votes: [] };
-      }
+      this.data = (await this.readFile()) ?? { version: 2, playlists: {}, votes: [] };
       return this.data;
     })();
     return this.loading;
+  }
+
+  /** The stored edits, migrated to version 2, or undefined to start empty. */
+  private async readFile(): Promise<EditsFile | undefined> {
+    let raw: string;
+    try {
+      raw = await fs.readFile(this.filePath, 'utf-8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        console.warn(`[TrackEditsStore] couldn't read ${this.filePath}; starting empty:`, err);
+      }
+      return undefined;
+    }
+
+    let parsed: any;
+    let data: EditsFile;
+    try {
+      parsed = JSON.parse(raw);
+      if (!isEditsFileShape(parsed)) throw new Error('not an edits file');
+      data = migrate(parsed);
+    } catch (err) {
+      await this.setAsideCorrupt(err);
+      return undefined;
+    }
+
+    if (parsed.version !== 2) {
+      await this.backUpV1();
+      this.data = data;
+      try {
+        await this.persist();
+      } catch (err) {
+        console.warn(
+          `[TrackEditsStore] couldn't save the migrated ${this.filePath}; keeping the edits in memory and retrying on the next change:`,
+          err
+        );
+      }
+    }
+    return data;
+  }
+
+  /**
+   * Move an unreadable edits file aside, so the next write can't destroy it.
+   */
+  private async setAsideCorrupt(reason: unknown): Promise<void> {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const aside = this.siblingPath(`corrupt-${stamp}`);
+    try {
+      await fs.rename(this.filePath, aside);
+      console.warn(`[TrackEditsStore] ${this.filePath} is corrupt; moved it to ${aside} and starting empty:`, reason);
+    } catch (err) {
+      console.warn(`[TrackEditsStore] ${this.filePath} is corrupt and couldn't be moved aside; starting empty:`, reason, err);
+    }
+  }
+
+  /**
+   * Copy a version 1 file to `<name>.v1.bak.json` before it's rewritten as
+   * version 2 (older builds can't read version 2). An existing backup is kept.
+   */
+  private async backUpV1(): Promise<void> {
+    const backup = this.siblingPath('v1.bak');
+    try {
+      await fs.copyFile(this.filePath, backup, fsConstants.COPYFILE_EXCL);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
+        console.warn(`[TrackEditsStore] couldn't back up ${this.filePath} to ${backup}:`, err);
+      }
+    }
+  }
+
+  /** `track-edits.json` -> `track-edits.<suffix>.json`, in the same folder. */
+  private siblingPath(suffix: string): string {
+    const ext = path.extname(this.filePath);
+    return path.join(path.dirname(this.filePath), `${path.basename(this.filePath, ext)}.${suffix}${ext || '.json'}`);
+  }
+
+  /** True if any song has a stored thumbs-up or thumbs-down count. */
+  async hasVotes(): Promise<boolean> {
+    return (await this.load()).votes.length > 0;
   }
 
   private async editsFor(playlistName: string): Promise<PlaylistEdits> {

@@ -49,6 +49,17 @@ export function isSameTrack(a: Pick<Track, 'name' | 'artists'>, b: Pick<Track, '
   );
 }
 
+/** A `tracks` array whose every track has a string name and an artists array. */
+function isPlaylistShape(v: unknown): v is Playlist {
+  if (typeof v !== 'object' || v === null) return false;
+  const p = v as Partial<Playlist>;
+  return (
+    typeof p.name === 'string' &&
+    Array.isArray(p.tracks) &&
+    p.tracks.every(t => typeof t === 'object' && t !== null && typeof t.name === 'string' && Array.isArray(t.artists))
+  );
+}
+
 export class PlaylistService {
   private playlistsDir: string;
   private edits?: TrackEditsStore;
@@ -108,22 +119,28 @@ export class PlaylistService {
     const filePath = path.join(this.playlistsDir, fileName);
     const data = await fs.readFile(filePath, 'utf-8');
     const playlist = JSON.parse(data) as Playlist;
-    return this.edits ? this.edits.apply(playlist, await this.readAllFiles()) : playlist;
+    if (!this.edits) return playlist;
+    // Other files only matter for reconciling vote counts, so skip reading them when there are none
+    const allFiles = (await this.edits.hasVotes()) ? await this.readAllFiles() : undefined;
+    return this.edits.apply(playlist, allFiles);
   }
 
   /**
    * Every playlist file as read from disk, so the edits store can tell whether
    * all of them already carry a song's vote counts. Undefined if any can't be
-   * read, in which case the store keeps its counts.
+   * read or isn't shaped like a playlist, in which case the store keeps its
+   * counts. A bad file isn't skipped, since it might hold a copy of the song
+   * without the count.
    */
   private async readAllFiles(): Promise<Playlist[] | undefined> {
     try {
       const files = await fs.readdir(this.playlistsDir);
-      return await Promise.all(
+      const playlists = await Promise.all(
         files
           .filter(f => f.endsWith('.json'))
-          .map(async f => JSON.parse(await fs.readFile(path.join(this.playlistsDir, f), 'utf-8')) as Playlist)
+          .map(async f => JSON.parse(await fs.readFile(path.join(this.playlistsDir, f), 'utf-8')) as unknown)
       );
+      return playlists.every(isPlaylistShape) ? playlists : undefined;
     } catch {
       return undefined;
     }

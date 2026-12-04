@@ -46,17 +46,39 @@ describe('TrackEditsStore', () => {
     expect((await saved()).playlists.Combat.removed).toEqual([battle]);
   });
 
-  it('starts empty (and warns) if the edits file is corrupt', async () => {
-    await fs.mkdir(path.dirname(file), { recursive: true });
-    await fs.writeFile(file, '{ not json');
-    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  describe('a corrupt edits file', () => {
+    const asideFiles = async () =>
+      (await fs.readdir(path.dirname(file))).filter(f => /^track-edits\.corrupt-.+\.json$/.test(f));
 
+    it.each([
+      ['invalid JSON', '{ not json'],
+      ['the wrong shape', JSON.stringify({ version: 2, playlists: { Combat: { removed: 'nope' } }, votes: [] })],
+      ['a vote without artists', JSON.stringify({ version: 2, playlists: {}, votes: [{ name: 'X', thumbsUp: 1 }] })],
+    ])('with %s is moved aside (and logged) before starting empty, so the next write keeps it', async (_label, content) => {
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, content);
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const store = new TrackEditsStore(file);
+      expect(await store.apply(combat)).toEqual(combat);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('moved it to'), expect.anything());
+      warn.mockRestore();
+
+      expect(await store.addThumbsUp(battle)).toBe(1);
+      const aside = await asideFiles();
+      expect(aside).toHaveLength(1);
+      expect(await fs.readFile(path.join(path.dirname(file), aside[0]!), 'utf-8')).toBe(content);
+      expect((await saved()).votes).toEqual([{ ...battle, thumbsUp: 1 }]);
+    });
+  });
+
+  it('hasVotes says whether any song has a stored count', async () => {
     const store = new TrackEditsStore(file);
-    expect(await store.apply(combat)).toEqual(combat);
-    expect(warn).toHaveBeenCalled();
-    warn.mockRestore();
-
-    expect(await store.addThumbsUp(battle)).toBe(1);
+    expect(await store.hasVotes()).toBe(false);
+    await store.removeTrack('Combat', battle);
+    expect(await store.hasVotes()).toBe(false);
+    await store.addThumbsDown(battle);
+    expect(await store.hasVotes()).toBe(true);
   });
 
   describe('votes', () => {
@@ -125,6 +147,52 @@ describe('TrackEditsStore', () => {
   });
 
   describe('older edits files', () => {
+    const backup = () => path.join(path.dirname(file), 'track-edits.v1.bak.json');
+    const v1 = { version: 1, playlists: { Combat: { removed: [], thumbsUp: [{ ...battle, count: 3 }] } } };
+
+    it('backs up a version 1 file to track-edits.v1.bak.json before migrating it', async () => {
+      await writeEdits(v1);
+      const original = await fs.readFile(file, 'utf-8');
+
+      await new TrackEditsStore(file).apply(combat);
+
+      expect(await fs.readFile(backup(), 'utf-8')).toBe(original);
+      expect((await saved()).version).toBe(2);
+    });
+
+    it('does not overwrite an existing backup', async () => {
+      await writeEdits(v1);
+      await fs.writeFile(backup(), 'older backup');
+
+      await new TrackEditsStore(file).apply(combat);
+
+      expect(await fs.readFile(backup(), 'utf-8')).toBe('older backup');
+    });
+
+    it('does not back up a version 2 file', async () => {
+      await new TrackEditsStore(file).addThumbsUp(battle);
+
+      await new TrackEditsStore(file).apply(combat);
+
+      await expect(fs.access(backup())).rejects.toThrow();
+    });
+
+    it('keeps the migrated edits (and says so) when saving them fails', async () => {
+      await writeEdits(v1);
+      const rename = jest.spyOn(fs, 'rename').mockRejectedValueOnce(new Error('EROFS'));
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const store = new TrackEditsStore(file);
+      expect((await store.apply(combat)).tracks[0]).toEqual({ ...battle, thumbsUp: 3 });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('keeping the edits in memory'), expect.anything());
+      expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('starting empty'), expect.anything());
+      rename.mockRestore();
+      warn.mockRestore();
+
+      expect(await store.addThumbsUp(battle)).toBe(4);
+      expect((await saved()).version).toBe(2);
+    });
+
     it('migrates per-playlist thumbs-ups to per-song counts, summing a song found in two playlists', async () => {
       await writeEdits({
         version: 1,
@@ -421,6 +489,34 @@ describe('PlaylistService + TrackEditsStore', () => {
       expect((await service.loadPlaylist('combat.json')).tracks[0]).toEqual({ ...battle, thumbsUp: 2 });
       expect((await service.loadPlaylist('tavern.json')).tracks[0]).toEqual({ ...battle, thumbsUp: 2 });
       expect(await service.thumbsUpTrack('tavern.json', battle)).toBe(3);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['a JSON file that isn\'t a playlist', { hello: 1 }],
+    ['a playlist with a track missing its artists', { name: 'Broken', tracks: [{ name: 'Battle Theme' }] }],
+  ])('%s beside the playlists doesn\'t stop the others loading with their counts', async (_label, stray) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'playlists-'));
+    try {
+      const playlistsDir = path.join(dir, 'playlists');
+      await fs.mkdir(playlistsDir);
+      const tavern = { name: 'Tavern', tracks: [battle] };
+      await fs.writeFile(path.join(playlistsDir, 'combat.json'), JSON.stringify(combat));
+      await fs.writeFile(path.join(playlistsDir, 'tavern.json'), JSON.stringify(tavern));
+      await fs.writeFile(path.join(playlistsDir, 'notes.json'), JSON.stringify(stray));
+      const service = new PlaylistService(playlistsDir, new TrackEditsStore(path.join(dir, 'data', 'track-edits.json')));
+
+      expect(await service.thumbsUpTrack('combat.json', battle)).toBe(1);
+      // Even a file that carries the count keeps it stored while a stray file can't be checked
+      await fs.writeFile(path.join(playlistsDir, 'tavern.json'), JSON.stringify({ name: 'Tavern', tracks: [{ ...battle, thumbsUp: 1 }] }));
+      await fs.writeFile(path.join(playlistsDir, 'combat.json'), JSON.stringify({ ...combat, tracks: [{ ...battle, thumbsUp: 1 }, combat.tracks[1]] }));
+
+      expect((await service.loadPlaylist('combat.json')).tracks[0]).toEqual({ ...battle, thumbsUp: 1 });
+      expect((await service.loadPlaylist('tavern.json')).tracks[0]).toEqual({ ...battle, thumbsUp: 1 });
+      expect(await service.thumbsUpTrack('tavern.json', battle)).toBe(2);
+      expect((await service.loadPlaylist('combat.json')).tracks[0]).toEqual({ ...battle, thumbsUp: 2 });
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
