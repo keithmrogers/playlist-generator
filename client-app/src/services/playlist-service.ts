@@ -167,8 +167,10 @@ export class PlaylistService {
   /**
    * Add one thumbs-up to the song matching `track`, recorded in the edits store.
    * The song must be in this playlist, but the count belongs to the song, so it
-   * shows in every playlist that has it. Every call counts (no per-session
-   * limit). Returns the new count, or null when no track matched.
+   * shows in every playlist that has it. Every call here counts; the soundboard
+   * route and the Discord buttons limit votes to one per voter per song play
+   * through `castVote` (now-playing-message.ts). Returns the new count, or null
+   * when no track matched.
    */
   async thumbsUpTrack(fileName: string, track: Pick<Track, 'name' | 'artists'>): Promise<number | null> {
     const edits = this.requireEdits();
