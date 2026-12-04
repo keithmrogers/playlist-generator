@@ -97,6 +97,7 @@ describe('PlaylistService', () => {
 
     beforeEach(async () => {
       mockFs.readFile.mockResolvedValue(JSON.stringify(testPlaylist) as never);
+      mockFs.readdir.mockResolvedValue(['test-playlist.json', 'notes.txt'] as never);
       edits = {
         apply: jest.fn(async (p: any) => p),
         removeTrack: jest.fn(async () => {}),
@@ -112,8 +113,16 @@ describe('PlaylistService', () => {
 
       const playlist = await service.loadPlaylist('test-playlist.json');
 
-      expect(edits.apply).toHaveBeenCalledWith(testPlaylist);
+      expect(edits.apply).toHaveBeenCalledWith(testPlaylist, [testPlaylist]);
       expect(playlist.tracks).toEqual([{ ...testPlaylist.tracks[1], thumbsUp: 2 }]);
+    });
+
+    it('loadPlaylist passes no file list when the folder can\'t be read, so stored counts are kept', async () => {
+      mockFs.readdir.mockRejectedValue(new Error('EACCES') as never);
+
+      await service.loadPlaylist('test-playlist.json');
+
+      expect(edits.apply).toHaveBeenCalledWith(testPlaylist, undefined);
     });
 
     it('removeTrack records the removal without writing the playlist file', async () => {

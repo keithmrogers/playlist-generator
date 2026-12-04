@@ -121,13 +121,17 @@ export class TrackEditsStore {
    * The playlist with removed songs filtered out, songs moved in appended, and
    * each song's stored thumbs-up and thumbs-down counts applied.
    *
-   * `playlist` must be the playlist file as read from disk. Edits that file
-   * already reflects are dropped first (see `prune`), so once the playlists are
-   * re-copied with the edits folded in, the store forgets them.
+   * `playlist` must be the playlist file as read from disk. Edits the playlist
+   * files already reflect are dropped first (see `prune`), so once the
+   * playlists are re-copied with the edits folded in, the store forgets them.
+   *
+   * `allFiles` is every playlist file as read from disk. Vote counts belong to
+   * the song, so a stored count is only dropped when all of them can be
+   * checked; without `allFiles`, counts are kept.
    */
-  async apply(playlist: Playlist): Promise<Playlist> {
+  async apply(playlist: Playlist, allFiles?: Playlist[]): Promise<Playlist> {
     const data = await this.load();
-    if (this.prune(data, playlist)) await this.persist();
+    if (this.prune(data, playlist, allFiles)) await this.persist();
 
     const edits = data.playlists[playlist.name] ?? { removed: [] };
     const kept = playlist.tracks.filter(t => !edits.removed.some(r => sameTrack(r, t)));
@@ -154,13 +158,15 @@ export class TrackEditsStore {
    *
    * - a removal whose song is no longer in the file
    * - a moved-in song the file now contains
-   * - a song's thumbs-up or thumbs-down count that the file already carries
+   * - a song's thumbs-up or thumbs-down count, but only when `allFiles` is
+   *   given, at least one file has the song, every file that has it carries
+   *   that same count, and no playlist has it as a moved-in song. Otherwise
+   *   dropping it could lose votes from a playlist that wasn't folded in.
    *
    * Without this, a stale removal would hide the song if the repo ever added it
-   * back. Vote counts are per song, so a count is kept while the song is
-   * missing from this file: it may be in another playlist.
+   * back.
    */
-  private prune(data: EditsFile, file: Playlist): boolean {
+  private prune(data: EditsFile, file: Playlist, allFiles?: Playlist[]): boolean {
     let changed = false;
     const inFile = (t: TrackKey) => file.tracks.find(f => sameTrack(f, t));
 
@@ -173,11 +179,16 @@ export class TrackEditsStore {
       if (!edits.removed.length && !edits.added?.length) delete data.playlists[file.name];
     }
 
+    if (!allFiles) return changed;
+    // Check against this file as given, plus every other playlist file
+    const files = [file, ...allFiles.filter(f => f.name !== file.name)];
     for (const song of data.votes) {
-      const fileTrack = inFile(song);
-      if (!fileTrack) continue;
+      const movedIn = Object.values(data.playlists).some(e => e.added?.some(a => sameTrack(a, song)));
+      if (movedIn) continue;
+      const copies = files.flatMap(f => f.tracks.filter(t => sameTrack(t, song)));
+      if (!copies.length) continue;
       for (const kind of VOTE_KINDS) {
-        if (song[kind] !== undefined && fileTrack[kind] === song[kind]) {
+        if (song[kind] !== undefined && copies.every(t => t[kind] === song[kind])) {
           delete song[kind];
           changed = true;
         }

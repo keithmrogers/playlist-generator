@@ -264,7 +264,7 @@ describe('TrackEditsStore', () => {
       await store.addThumbsUp(drums); // 1
 
       const synced = { name: 'Combat', tracks: [{ ...battle, thumbsUp: 3 }, drums] };
-      const applied = await store.apply(synced);
+      const applied = await store.apply(synced, [synced]);
       expect(applied.tracks).toEqual([{ ...battle, thumbsUp: 3 }, { ...drums, thumbsUp: 1 }]);
       expect((await saved()).votes).toEqual([{ ...drums, thumbsUp: 1 }]);
 
@@ -277,7 +277,7 @@ describe('TrackEditsStore', () => {
       await store.addThumbsDown(battle, 1); // 2
 
       const synced = { name: 'Combat', tracks: [{ ...battle, thumbsDown: 2 }, drums] };
-      expect((await store.apply(synced)).tracks[0]).toEqual({ ...battle, thumbsUp: 1, thumbsDown: 2 });
+      expect((await store.apply(synced, [synced])).tracks[0]).toEqual({ ...battle, thumbsUp: 1, thumbsDown: 2 });
       expect((await saved()).votes).toEqual([{ ...battle, thumbsUp: 1 }]);
     });
 
@@ -285,9 +285,57 @@ describe('TrackEditsStore', () => {
       const store = new TrackEditsStore(file);
       await store.addThumbsUp(battle);
 
-      await store.apply({ name: 'Combat', tracks: [drums] });
+      const synced = { name: 'Combat', tracks: [drums] };
+      await store.apply(synced, [synced]);
       expect((await saved()).votes).toEqual([{ ...battle, thumbsUp: 1 }]);
       expect((await store.apply({ name: 'Tavern', tracks: [battle] })).tracks[0]).toEqual({ ...battle, thumbsUp: 1 });
+    });
+
+    describe('a song in two playlists', () => {
+      const tavern = { name: 'Tavern', tracks: [battle] };
+
+      it('keeps the stored count when only one file carries it, and the other playlist still shows it', async () => {
+        const store = new TrackEditsStore(file);
+        await store.addThumbsUp(battle, 2); // 3
+
+        const combatSynced = { name: 'Combat', tracks: [{ ...battle, thumbsUp: 3 }, drums] };
+        const all = [combatSynced, tavern];
+        expect((await store.apply(combatSynced, all)).tracks[0]).toEqual({ ...battle, thumbsUp: 3 });
+        expect((await saved()).votes).toEqual([{ ...battle, thumbsUp: 3 }]);
+
+        const restarted = new TrackEditsStore(file);
+        expect((await restarted.apply(tavern, all)).tracks[0]).toEqual({ ...battle, thumbsUp: 3 });
+      });
+
+      it('drops the stored count once every file with the song carries it', async () => {
+        const store = new TrackEditsStore(file);
+        await store.addThumbsUp(battle, 2); // 3
+
+        const combatSynced = { name: 'Combat', tracks: [{ ...battle, thumbsUp: 3 }, drums] };
+        const tavernSynced = { name: 'Tavern', tracks: [{ ...battle, thumbsUp: 3 }] };
+        await store.apply(tavernSynced, [combatSynced, tavernSynced]);
+        expect((await saved()).votes).toEqual([]);
+      });
+
+      it('keeps the stored count when it can\'t see the other playlist files', async () => {
+        const store = new TrackEditsStore(file);
+        await store.addThumbsUp(battle, 2); // 3
+
+        await store.apply({ name: 'Combat', tracks: [{ ...battle, thumbsUp: 3 }, drums] });
+        expect((await saved()).votes).toEqual([{ ...battle, thumbsUp: 3 }]);
+      });
+
+      it('keeps the stored count while the song is moved into a playlist', async () => {
+        const store = new TrackEditsStore(file);
+        await store.addThumbsUp(battle, 2); // 3
+        await store.moveTrack('Tavern', 'Triumphant', battle);
+
+        const combatSynced = { name: 'Combat', tracks: [{ ...battle, thumbsUp: 3 }, drums] };
+        const tavernSynced = { name: 'Tavern', tracks: [{ ...battle, thumbsUp: 3 }] };
+        await store.apply(combatSynced, [combatSynced, tavernSynced, triumphant]);
+        expect((await saved()).votes).toEqual([{ ...battle, thumbsUp: 3 }]);
+        expect((await store.apply(triumphant)).tracks[1]).toEqual({ ...battle, thumbsUp: 3 });
+      });
     });
 
     it('does not rewrite the edits file when nothing changed', async () => {
@@ -349,6 +397,30 @@ describe('PlaylistService + TrackEditsStore', () => {
 
       expect((await service.loadPlaylist('combat.json')).tracks[0]).toEqual({ ...battle, thumbsUp: 2, thumbsDown: 1 });
       expect((await service.loadPlaylist('tavern.json')).tracks[0]).toEqual({ ...battle, thumbsUp: 2, thumbsDown: 1 });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a song\'s count when only one of its playlist files has folded it in', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'playlists-'));
+    try {
+      const playlistsDir = path.join(dir, 'playlists');
+      await fs.mkdir(playlistsDir);
+      const tavern = { name: 'Tavern', tracks: [battle] };
+      await fs.writeFile(path.join(playlistsDir, 'combat.json'), JSON.stringify(combat));
+      await fs.writeFile(path.join(playlistsDir, 'tavern.json'), JSON.stringify(tavern));
+      const service = new PlaylistService(playlistsDir, new TrackEditsStore(path.join(dir, 'data', 'track-edits.json')));
+      await service.thumbsUpTrack('combat.json', battle);
+      await service.thumbsUpTrack('combat.json', battle);
+
+      // The campaign repo folds the count into combat.json only
+      const combatSynced = { ...combat, tracks: [{ ...battle, thumbsUp: 2 }, combat.tracks[1]] };
+      await fs.writeFile(path.join(playlistsDir, 'combat.json'), JSON.stringify(combatSynced));
+
+      expect((await service.loadPlaylist('combat.json')).tracks[0]).toEqual({ ...battle, thumbsUp: 2 });
+      expect((await service.loadPlaylist('tavern.json')).tracks[0]).toEqual({ ...battle, thumbsUp: 2 });
+      expect(await service.thumbsUpTrack('tavern.json', battle)).toBe(3);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

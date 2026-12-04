@@ -108,7 +108,25 @@ export class PlaylistService {
     const filePath = path.join(this.playlistsDir, fileName);
     const data = await fs.readFile(filePath, 'utf-8');
     const playlist = JSON.parse(data) as Playlist;
-    return this.edits ? this.edits.apply(playlist) : playlist;
+    return this.edits ? this.edits.apply(playlist, await this.readAllFiles()) : playlist;
+  }
+
+  /**
+   * Every playlist file as read from disk, so the edits store can tell whether
+   * all of them already carry a song's vote counts. Undefined if any can't be
+   * read, in which case the store keeps its counts.
+   */
+  private async readAllFiles(): Promise<Playlist[] | undefined> {
+    try {
+      const files = await fs.readdir(this.playlistsDir);
+      return await Promise.all(
+        files
+          .filter(f => f.endsWith('.json'))
+          .map(async f => JSON.parse(await fs.readFile(path.join(this.playlistsDir, f), 'utf-8')) as Playlist)
+      );
+    } catch {
+      return undefined;
+    }
   }
 
   /**
