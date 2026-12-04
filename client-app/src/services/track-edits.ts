@@ -11,7 +11,11 @@ interface PlaylistEdits {
   added?: Track[];
   /** Thumbs-up counts for songs that fit this playlist's mood */
   thumbsUp: Array<TrackKey & { count: number }>;
+  /** Thumbs-down counts for songs that don't fit this playlist's mood (missing in older files) */
+  thumbsDown?: Array<TrackKey & { count: number }>;
 }
+
+type VoteKind = 'thumbsUp' | 'thumbsDown';
 
 interface EditsFile {
   version: 1;
@@ -27,7 +31,7 @@ function sameTrack(a: TrackKey, b: TrackKey): boolean {
 }
 
 /**
- * Edits made from the soundboard (removed songs, thumbs-up counts), kept in their
+ * Edits made from the soundboard (removed songs, thumbs-up/down counts), kept in their
  * own writable JSON file so the playlist files can stay read-only and be
  * re-copied without losing them. Keyed by playlist name.
  *
@@ -80,7 +84,7 @@ export class TrackEditsStore {
 
   /**
    * The playlist with removed songs filtered out, songs moved in appended, and
-   * stored thumbs-up counts applied.
+   * stored thumbs-up and thumbs-down counts applied.
    *
    * `playlist` must be the playlist file as read from disk. Edits that file
    * already reflects are dropped first (see `prune`), so once the playlists are
@@ -91,7 +95,12 @@ export class TrackEditsStore {
     const edits = data.playlists[playlist.name];
     if (!edits) return playlist;
     if (this.prune(edits, playlist)) {
-      if (!edits.removed.length && !edits.added?.length && !edits.thumbsUp.length) {
+      if (
+        !edits.removed.length &&
+        !edits.added?.length &&
+        !edits.thumbsUp.length &&
+        !edits.thumbsDown?.length
+      ) {
         delete data.playlists[playlist.name];
       }
       await this.persist();
@@ -103,8 +112,14 @@ export class TrackEditsStore {
     return {
       ...playlist,
       tracks: [...kept, ...movedIn].map(t => {
-        const stored = edits.thumbsUp.find(e => sameTrack(e, t));
-        return stored ? { ...t, thumbsUp: stored.count } : t;
+        const up = edits.thumbsUp.find(e => sameTrack(e, t));
+        const down = edits.thumbsDown?.find(e => sameTrack(e, t));
+        if (!up && !down) return t;
+        return {
+          ...t,
+          ...(up && { thumbsUp: up.count }),
+          ...(down && { thumbsDown: down.count }),
+        };
       }),
     };
   }
@@ -115,25 +130,32 @@ export class TrackEditsStore {
    *
    * - a removal whose song is no longer in the file
    * - a moved-in song the file now contains
-   * - a thumbs-up count the file already carries, or one for a song that is in
-   *   neither the file nor the moved-in list
+   * - a thumbs-up or thumbs-down count the file already carries, or one for a
+   *   song that is in neither the file nor the moved-in list
    *
    * Without this, a stale removal would hide the song if the repo ever added it
    * back.
    */
   private prune(edits: PlaylistEdits, file: Playlist): boolean {
     const inFile = (t: TrackKey) => file.tracks.find(f => sameTrack(f, t));
-    const before = edits.removed.length + (edits.added?.length ?? 0) + edits.thumbsUp.length;
+    const size = () =>
+      edits.removed.length +
+      (edits.added?.length ?? 0) +
+      edits.thumbsUp.length +
+      (edits.thumbsDown?.length ?? 0);
+    const before = size();
 
     edits.removed = edits.removed.filter(r => inFile(r));
     if (edits.added) edits.added = edits.added.filter(a => !inFile(a));
-    edits.thumbsUp = edits.thumbsUp.filter(e => {
+    const keepCount = (kind: VoteKind) => (e: TrackKey & { count: number }) => {
       const fileTrack = inFile(e);
-      if (fileTrack) return fileTrack.thumbsUp !== e.count;
+      if (fileTrack) return fileTrack[kind] !== e.count;
       return (edits.added ?? []).some(a => sameTrack(a, e));
-    });
+    };
+    edits.thumbsUp = edits.thumbsUp.filter(keepCount('thumbsUp'));
+    if (edits.thumbsDown) edits.thumbsDown = edits.thumbsDown.filter(keepCount('thumbsDown'));
 
-    return edits.removed.length + (edits.added?.length ?? 0) + edits.thumbsUp.length !== before;
+    return size() !== before;
   }
 
   private markRemoved(edits: PlaylistEdits, track: TrackKey): void {
@@ -147,8 +169,8 @@ export class TrackEditsStore {
     edits.removed = edits.removed.filter(r => !sameTrack(r, track));
     edits.added ??= [];
     if (!edits.added.some(a => sameTrack(a, track))) {
-      // Thumbs-ups belong to the old mood, so the song starts fresh here
-      const { thumbsUp: _ignored, ...rest } = track;
+      // Votes belong to the old mood, so the song starts fresh here
+      const { thumbsUp: _up, thumbsDown: _down, ...rest } = track;
       edits.added.push({ ...rest, artists: [...track.artists] });
     }
   }
@@ -171,12 +193,22 @@ export class TrackEditsStore {
   }
 
   /** Add one thumbs-up, starting from `current` the first time. Returns the new count. */
-  async addThumbsUp(playlistName: string, track: TrackKey, current = 0): Promise<number> {
+  addThumbsUp(playlistName: string, track: TrackKey, current = 0): Promise<number> {
+    return this.addVote('thumbsUp', playlistName, track, current);
+  }
+
+  /** Add one thumbs-down, starting from `current` the first time. Returns the new count. */
+  addThumbsDown(playlistName: string, track: TrackKey, current = 0): Promise<number> {
+    return this.addVote('thumbsDown', playlistName, track, current);
+  }
+
+  private async addVote(kind: VoteKind, playlistName: string, track: TrackKey, current: number): Promise<number> {
     const edits = await this.editsFor(playlistName);
-    let entry = edits.thumbsUp.find(e => sameTrack(e, track));
+    const list = (edits[kind] ??= []);
+    let entry = list.find(e => sameTrack(e, track));
     if (!entry) {
       entry = { name: track.name, artists: [...track.artists], count: current };
-      edits.thumbsUp.push(entry);
+      list.push(entry);
     }
     entry.count += 1;
     const count = entry.count;

@@ -240,6 +240,31 @@ describe('PlaybackState — local mode methods', () => {
     });
   });
 
+  describe('setThumbsDown', () => {
+    it('puts the count on the queued track and broadcasts it', async () => {
+      const state = new PlaybackState(mockDiscord as any);
+      await state.loadLocalMode({ ...testPlaylist, tracks: testPlaylist.tracks.map(t => ({ ...t })) });
+      const current = state.getState().track;
+      const broadcasts: any[] = [];
+      state.addSSEClient({ write: (d: string) => broadcasts.push(JSON.parse(d.replace('data: ', ''))) } as any);
+
+      expect(state.setThumbsDown(current, 2)).toBe(true);
+
+      expect(state.getState().track.thumbsDown).toBe(2);
+      expect(state.getState().track.thumbsUp).toBeUndefined();
+      expect(broadcasts[broadcasts.length - 1].track.thumbsDown).toBe(2);
+      state.destroy();
+    });
+
+    it('returns false for a track not in the queue', async () => {
+      const state = new PlaybackState(mockDiscord as any);
+      await state.loadLocalMode({ ...testPlaylist, tracks: testPlaylist.tracks.map(t => ({ ...t })) });
+
+      expect(state.setThumbsDown({ name: 'Nope', artists: [] }, 1)).toBe(false);
+      state.destroy();
+    });
+  });
+
   describe('prefetching the next song (Discord mode)', () => {
     it('fetches the next song once one starts, and plays it from the prefetch when the song ends', async () => {
       mockDiscord.isVoiceReady.mockReturnValue(true);

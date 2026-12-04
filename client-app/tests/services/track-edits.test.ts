@@ -41,6 +41,25 @@ describe('TrackEditsStore', () => {
     expect((await saved()).playlists.Combat.removed).toEqual([battle]);
   });
 
+  it('counts every thumbs-down, starting from the current count, and persists it', async () => {
+    const store = new TrackEditsStore(file);
+    expect(await store.addThumbsDown('Combat', battle, 1)).toBe(2);
+    expect(await store.addThumbsDown('Combat', battle)).toBe(3);
+    expect((await saved()).playlists.Combat.thumbsDown).toEqual([{ ...battle, count: 3 }]);
+
+    const restarted = new TrackEditsStore(file);
+    expect((await restarted.apply(combat)).tracks).toEqual([{ ...battle, thumbsDown: 3 }, combat.tracks[1]]);
+  });
+
+  it('keeps thumbs-up and thumbs-down counts separate', async () => {
+    const store = new TrackEditsStore(file);
+    await store.addThumbsUp('Combat', battle);
+    await store.addThumbsDown('Combat', battle);
+    await store.addThumbsDown('Combat', battle);
+
+    expect((await store.apply(combat)).tracks[0]).toEqual({ ...battle, thumbsUp: 1, thumbsDown: 2 });
+  });
+
   it('counts every thumbs-up, starting from the current count', async () => {
     const store = new TrackEditsStore(file);
     expect(await store.addThumbsUp('Combat', battle, 2)).toBe(3);
@@ -84,9 +103,9 @@ describe('TrackEditsStore', () => {
 
   describe('moveTrack', () => {
     const triumphant = { name: 'Triumphant', tracks: [{ name: 'Victory', artists: ['D'] }] };
-    const battleFull = { ...battle, uri: 'spotify:track:1', thumbsUp: 5 };
+    const battleFull = { ...battle, uri: 'spotify:track:1', thumbsUp: 5, thumbsDown: 2 };
 
-    it('hides the song in the source and appends it to the target, without its old thumbs-ups', async () => {
+    it('hides the song in the source and appends it to the target, without its old votes', async () => {
       await new TrackEditsStore(file).moveTrack('Combat', 'Triumphant', battleFull);
 
       const restarted = new TrackEditsStore(file);
@@ -124,6 +143,29 @@ describe('TrackEditsStore', () => {
       expect((await store.apply(combat)).tracks[0]).toEqual({ ...battle, thumbsUp: 3 });
       await store.moveTrack('Combat', 'Triumphant', battle);
       expect((await store.apply(triumphant)).tracks.map(t => t.name)).toEqual(['Victory', 'Battle Theme']);
+    });
+
+    it('a moved song starts with no thumbs-downs in the new playlist', async () => {
+      const store = new TrackEditsStore(file);
+      await store.addThumbsDown('Combat', battle, 2); // 3
+      await store.moveTrack('Combat', 'Triumphant', { ...battle, thumbsDown: 3 });
+
+      const moved = (await store.apply(triumphant)).tracks[1]!;
+      expect(moved).toEqual(battle);
+      expect(await store.addThumbsDown('Triumphant', battle, moved.thumbsDown ?? 0)).toBe(1);
+    });
+
+    it('loads an edits file written before thumbs-downs existed (no "thumbsDown" list)', async () => {
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, JSON.stringify({
+        version: 1,
+        playlists: { Combat: { removed: [battle], thumbsUp: [{ ...combat.tracks[1], count: 2 }] } },
+      }));
+
+      const store = new TrackEditsStore(file);
+      expect((await store.apply(combat)).tracks).toEqual([{ ...combat.tracks[1], thumbsUp: 2 }]);
+      expect(await store.addThumbsDown('Combat', combat.tracks[1]!)).toBe(1);
+      expect((await saved()).playlists.Combat.thumbsDown).toEqual([{ ...combat.tracks[1], count: 1 }]);
     });
   });
 
@@ -181,6 +223,27 @@ describe('TrackEditsStore', () => {
       expect((await saved()).playlists.Combat.thumbsUp).toEqual([{ ...drums, count: 1 }]);
 
       expect(await store.addThumbsUp('Combat', battle, 3)).toBe(4);
+    });
+
+    it('drops a thumbs-down count the file already carries, and keeps newer ones', async () => {
+      const store = new TrackEditsStore(file);
+      await store.addThumbsDown('Combat', battle, 1); // 2
+      await store.addThumbsDown('Combat', drums); // 1
+
+      const synced = { name: 'Combat', tracks: [{ ...battle, thumbsDown: 2 }, drums] };
+      const applied = await store.apply(synced);
+      expect(applied.tracks).toEqual([{ ...battle, thumbsDown: 2 }, { ...drums, thumbsDown: 1 }]);
+      expect((await saved()).playlists.Combat.thumbsDown).toEqual([{ ...drums, count: 1 }]);
+
+      expect(await store.addThumbsDown('Combat', battle, 2)).toBe(3);
+    });
+
+    it('forgets a playlist once its only edit, a thumbs-down, is in the file', async () => {
+      const store = new TrackEditsStore(file);
+      await store.addThumbsDown('Combat', battle);
+
+      await store.apply({ name: 'Combat', tracks: [{ ...battle, thumbsDown: 1 }, drums] });
+      expect((await saved()).playlists.Combat).toBeUndefined();
     });
 
     it('drops thumbs-ups for a song the file no longer has', async () => {

@@ -25,6 +25,12 @@ export interface Track {
    * Comes from the edits store (or seeds it, if set in the playlist file).
    */
   thumbsUp?: number;
+  /**
+   * How many times this song has been thumbs-downed as a poor fit for the mood.
+   * Count only: it doesn't skip or remove the song. Comes from the edits store
+   * (or seeds it, if set in the playlist file).
+   */
+  thumbsDown?: number;
 }
 
 export interface Playlist {
@@ -135,6 +141,22 @@ export class PlaylistService {
       if (!match) return null;
 
       return edits.addThumbsUp(playlist.name, track, match.thumbsUp ?? 0);
+    });
+  }
+
+  /**
+   * Add one thumbs-down to the first track matching `track`, recorded in the
+   * edits store. Every call counts. Returns the new count, or null when no
+   * track matched.
+   */
+  async thumbsDownTrack(fileName: string, track: Pick<Track, 'name' | 'artists'>): Promise<number | null> {
+    const edits = this.requireEdits();
+    return this.withEditLock(async () => {
+      const playlist = await this.loadPlaylist(fileName);
+      const match = playlist.tracks.find(t => isSameTrack(t, track));
+      if (!match) return null;
+
+      return edits.addThumbsDown(playlist.name, track, match.thumbsDown ?? 0);
     });
   }
 

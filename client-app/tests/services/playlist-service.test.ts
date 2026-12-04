@@ -101,6 +101,7 @@ describe('PlaylistService', () => {
         apply: jest.fn(async (p: any) => p),
         removeTrack: jest.fn(async () => {}),
         addThumbsUp: jest.fn(async (_name: string, _track: any, current: number) => current + 1),
+        addThumbsDown: jest.fn(async (_name: string, _track: any, current: number) => current + 1),
       };
       const { PlaylistService } = await import('../../src/services/playlist-service.js');
       service = new PlaylistService(mockPlaylistsDir, edits);
@@ -146,6 +147,24 @@ describe('PlaylistService', () => {
 
       expect(count).toBeNull();
       expect(edits.addThumbsUp).not.toHaveBeenCalled();
+    });
+
+    it('thumbsDownTrack adds to the current count without writing the playlist file', async () => {
+      edits.apply.mockImplementation(async (p: any) => ({ ...p, tracks: [{ ...p.tracks[0], thumbsDown: 2 }, p.tracks[1]] }));
+
+      const count = await service.thumbsDownTrack('test-playlist.json', song1);
+
+      expect(edits.addThumbsDown).toHaveBeenCalledWith('Test Playlist', song1, 2);
+      expect(edits.addThumbsUp).not.toHaveBeenCalled();
+      expect(count).toBe(3);
+      expect(mockFs.writeFile).not.toHaveBeenCalled();
+    });
+
+    it('thumbsDownTrack returns null and records nothing when no track matches', async () => {
+      const count = await service.thumbsDownTrack('test-playlist.json', { name: 'Nope', artists: [] });
+
+      expect(count).toBeNull();
+      expect(edits.addThumbsDown).not.toHaveBeenCalled();
     });
   });
 
