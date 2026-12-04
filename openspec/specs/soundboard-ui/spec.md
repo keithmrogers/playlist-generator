@@ -1,15 +1,15 @@
 ## ADDED Requirements
 
-### Requirement: Mood grid displays four fixed mood buttons
-The UI SHALL display exactly four fixed mood buttons — Ambient, Action, Foreboding, Triumphant — arranged in a 2×2 grid, regardless of what playlist files exist on disk.
+### Requirement: Mood grid shows one button per playlist
+The UI SHALL build the mood buttons from `GET /playlists`, one per playlist `name`, and SHALL NOT hard-code mood names.
 
 #### Scenario: Page loaded with mode selected
 - **WHEN** the soundboard view is shown after mode selection
-- **THEN** four large buttons are displayed: Ambient, Action, Foreboding, Triumphant; no dynamic loading from `/playlists` is required to render the grid
+- **THEN** the UI fetches `GET /playlists` and shows one large button per playlist, labelled with its `name`
 
-#### Scenario: Missing playlist file
-- **WHEN** a mood button is tapped but no playlist JSON with a matching `name` exists on disk
-- **THEN** the server returns an error and the UI shows a brief error state on that button (e.g., red flash); the button does not disappear
+#### Scenario: Playlist missing when tapped
+- **WHEN** a mood button is tapped but no playlist with that `name` exists any more
+- **THEN** the server returns an error and the UI shows a brief error state on that button (e.g., red flash)
 
 ### Requirement: Tapping a mood button switches playback immediately
 The UI SHALL send `POST /play/:name` when a mood button is tapped and reflect the active playlist visually.
@@ -75,7 +75,7 @@ The UI SHALL show the current song's thumbs-up and thumbs-down counts in the now
 
 #### Scenario: One thumbs-up per song play
 - **WHEN** the user taps 👍 and the server counts it, or returns `alreadyVoted: true`
-- **THEN** the button shows as voted and is disabled until the track changes; with `alreadyVoted: true` the displayed count is left as is
+- **THEN** the button shows as voted and is disabled until a new play starts (the song changes, or the same song starts again); with `alreadyVoted: true` the displayed count is left as is
 
 #### Scenario: Thumbs-down is display only
 - **WHEN** the user taps the 👎 count

@@ -5,7 +5,7 @@ In Discord mode the bot SHALL keep one now-playing message in the built-in text 
 
 #### Scenario: Playback starts
 - **WHEN** Discord playback starts
-- **THEN** the bot posts one message whose content is `**Song** — Artist(s)` (artists joined with `, `) and one button row: `👍 <up count>` and `👎 <down count>`; no embed, cover art or extra fields
+- **THEN** the bot posts a message if it has none yet in this process, otherwise it edits the one it has (even after "Nothing playing", so it may be far up the chat); the content is `**Song** — Artist(s)` (artists joined with `, `) and one button row: `👍 <up count>` and `👎 <down count>`; no embed, cover art or extra fields
 
 #### Scenario: Track changes
 - **WHEN** the track changes
@@ -14,6 +14,10 @@ In Discord mode the bot SHALL keep one now-playing message in the built-in text 
 #### Scenario: Burst of state changes
 - **WHEN** several state changes arrive within 300ms
 - **THEN** they produce at most one edit, and no edit is sent if the text and buttons are unchanged
+
+#### Scenario: Process restarts
+- **WHEN** the process restarts (the message id is kept in memory only)
+- **THEN** the next playback start posts a new message; buttons on the old message that aren't hashed still record votes
 
 #### Scenario: Message deleted or edit fails
 - **WHEN** the message was deleted or editing it fails
@@ -65,13 +69,17 @@ Votes from Discord and the soundboard SHALL go through one helper, `castVote()`,
 - **WHEN** a press arrives for a song other than the one playing (the button's `custom_id` names the song and playlist)
 - **THEN** the vote is saved for that song but the message counts are not edited
 
+#### Scenario: Vote for a song removed since
+- **WHEN** a press arrives for a song (or playlist) that is no longer in the playlist files and edits
+- **THEN** nothing is saved and the user gets an ephemeral "That song is no longer in the playlist"
+
 #### Scenario: Thumbs-down is a count only
 - **WHEN** a song gets thumbs-down votes
 - **THEN** nothing is skipped or removed; the count is stored in `track-edits.json` and shown in the soundboard
 
 #### Scenario: Counts belong to the song
-- **WHEN** a song with votes is moved to another mood, or is in more than one playlist
-- **THEN** it shows the same 👍/👎 counts everywhere
+- **WHEN** a song with a stored vote count is moved to another mood, or is in more than one playlist
+- **THEN** it shows the same 👍/👎 counts everywhere; before any vote is stored, each playlist shows its own file's seed count, which can differ
 
 ### Requirement: Vote handling never disturbs playback
 The bot SHALL acknowledge each button press within 3 seconds and SHALL contain handler errors.

@@ -71,6 +71,10 @@ The server SHALL expose `POST /playlists/:name/tracks/thumbs-up` with body `{ na
 - **WHEN** the vote is for a song in the playlist that isn't the one playing
 - **THEN** it is counted (no per-play limit applies) and `alreadyVoted` is `false`
 
+#### Scenario: Bad body
+- **WHEN** the body isn't `{ name: string, artists: string[] }`
+- **THEN** the response is `400` with a JSON error body and nothing is counted
+
 #### Scenario: Song not in the playlist
 - **WHEN** the playlist doesn't exist or doesn't contain the song
 - **THEN** the response is `404` with a JSON error body

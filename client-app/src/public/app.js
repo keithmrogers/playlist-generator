@@ -379,16 +379,24 @@ moveDialog.addEventListener('click', (e) => {
 // One thumbs-up per song play (the server keeps the voter set, shared with Discord).
 // Requests are sent one at a time so the count only ever moves forward.
 let thumbsChain = Promise.resolve();
-// The play the 👍 was used on; cleared when the track changes
-let votedPlayKey = null;
+// Counts song plays: bumped when the song on screen changes or a play starts
+// (`loading` turns on, which also covers the same song starting again).
+// The 👍 stays locked only while the play it was used on is still the current one.
+// An extra unlock is harmless: the server answers alreadyVoted.
+let playSeq = 0;
+let votedPlaySeq = -1;
 
 function playKey(state) {
   if (!state?.track) return null;
   return JSON.stringify([state.playlistName, state.trackIndex, state.track.name, state.track.artists ?? []]);
 }
 
+function isNewPlay(prev, next) {
+  return playKey(prev) !== playKey(next) || (!!next?.loading && !prev?.loading);
+}
+
 function applyVoted() {
-  const voted = votedPlayKey !== null && votedPlayKey === playKey(lastState);
+  const voted = votedPlaySeq === playSeq && !!lastState?.track;
   btnThumbsUp.disabled = voted;
   btnThumbsUp.classList.toggle('voted', voted);
   btnThumbsUp.setAttribute('aria-pressed', String(voted));
@@ -398,7 +406,7 @@ btnThumbsUp.addEventListener('click', () => {
   const track = lastState?.track;
   const playlistName = activePlaylistName;
   if (!track || !playlistName || btnThumbsUp.disabled) return;
-  const key = playKey(lastState);
+  const seq = playSeq;
 
   btnThumbsUp.classList.remove('bumped');
   void btnThumbsUp.offsetWidth;
@@ -414,10 +422,10 @@ btnThumbsUp.addEventListener('click', () => {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const { thumbsUp, alreadyVoted } = await res.json();
       // Only show it if that play is still the one on screen
-      if (playKey(lastState) === key) {
+      if (playSeq === seq) {
         // alreadyVoted: the count didn't change, so keep what's shown
         if (!alreadyVoted) thumbsCount.textContent = String(thumbsUp);
-        votedPlayKey = key;
+        votedPlaySeq = seq;
         applyVoted();
       }
     } catch (err) {
@@ -438,7 +446,7 @@ function connectSSE() {
 }
 
 function updateUI(state) {
-  if (playKey(state) !== playKey(lastState)) votedPlayKey = null;
+  if (isNewPlay(lastState, state)) playSeq++;
   lastState = state;
   activePlaylistName = state.playlistName;
   setActiveButton(activePlaylistName);
