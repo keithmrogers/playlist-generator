@@ -397,3 +397,15 @@ footer#now-playing {
 @keyframes thumbs-bump {
   50% { transform: scale(1.15); }
 }
+
+/* Thumbs-down count (votes come from Discord): plain text, not a button */
+.thumbs-down-count {
+  align-self: center;
+  color: var(--text-muted);
+  font-size: 1rem;
+  white-space: nowrap;
+}
+
+.thumbs-down-count[hidden] {
+  display: none;
+}

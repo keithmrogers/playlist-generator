@@ -13,6 +13,8 @@ const moveTargets     = document.getElementById('move-targets');
 const moveCancel      = document.getElementById('move-cancel');
 const btnThumbsUp     = document.getElementById('btn-thumbs-up');
 const thumbsCount     = document.getElementById('thumbs-count');
+const thumbsDown      = document.getElementById('thumbs-down');
+const thumbsDownCount = document.getElementById('thumbs-down-count');
 const localAudio      = document.getElementById('local-audio');
 const moodGrid        = document.getElementById('mood-grid');
 
@@ -429,6 +431,7 @@ function updateUI(state) {
     btnRemove.hidden = true;
     btnMove.hidden = true;
     btnThumbsUp.hidden = true;
+    thumbsDown.hidden = true;
     applyBuffering();
     return;
   }
@@ -460,6 +463,8 @@ function updateUI(state) {
   btnMove.hidden = !state.track || moodNames.length < 2;
   btnThumbsUp.hidden = !state.track;
   thumbsCount.textContent = String(state.track?.thumbsUp ?? 0);
+  thumbsDown.hidden = !state.track;
+  thumbsDownCount.textContent = String(state.track?.thumbsDown ?? 0);
   updateMediaSession(state);
 }
 

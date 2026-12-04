@@ -65,3 +65,22 @@ The UI SHALL be usable on a phone held in one hand without zooming or horizontal
 #### Scenario: Phone viewport
 - **WHEN** the page is opened on a screen narrower than 480px
 - **THEN** mood buttons stack into a 2-column grid, the now-playing strip is pinned to the bottom, and all text is legible without zooming
+
+### Requirement: Song vote counts in the now-playing strip
+The UI SHALL show the current song's thumbs-up and thumbs-down counts in the now-playing strip, from `track.thumbsUp` and `track.thumbsDown` in the SSE state (missing counts show as 0).
+
+#### Scenario: Track with votes
+- **WHEN** a track is playing
+- **THEN** the 👍 button shows its thumbs-up count and a 👎 count is shown next to it
+
+#### Scenario: Thumbs-down is display only
+- **WHEN** the user taps the 👎 count
+- **THEN** nothing happens; thumbs-down votes are cast from the Discord now-playing message
+
+#### Scenario: Count changes elsewhere
+- **WHEN** a vote is recorded from Discord
+- **THEN** the counts update from the next SSE state without a reload
+
+#### Scenario: Nothing playing
+- **WHEN** no track is playing
+- **THEN** neither count is shown
