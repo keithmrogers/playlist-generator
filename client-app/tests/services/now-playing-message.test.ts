@@ -275,10 +275,12 @@ describe('castVote (shared by the thumbs-up route and the Discord buttons)', () 
     await expect(castVote(votes, deps, 'soundboard', songTarget, 'up')).resolves.toMatchObject({ status: 'ok', count: 5 });
   });
 
-  it("doesn't touch the live queue when another playlist is playing", async () => {
+  it('updates the live queue even when the vote came through another playlist (counts are per song)', async () => {
     const deps = makeDeps('Combat');
     await castVote(new NowPlayingVotes(), deps, 'soundboard', songTarget, 'up');
-    expect(deps.playback.setThumbsUp).not.toHaveBeenCalled();
+    expect(deps.playback.setThumbsUp).toHaveBeenCalledWith({ name: 'Song', artists: ['A', 'B'] }, 4);
+    await castVote(new NowPlayingVotes(), deps, 'discord:u1', songTarget, 'down');
+    expect(deps.playback.setThumbsDown).toHaveBeenCalledWith({ name: 'Song', artists: ['A', 'B'] }, 2);
   });
 
   it('reports an unknown playlist or song, and lets the voter try again', async () => {

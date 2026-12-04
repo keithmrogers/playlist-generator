@@ -281,7 +281,7 @@ export interface VoteDeps {
     thumbsDownTrack(file: string, track: TrackKey): Promise<number | null>;
   };
   playback: {
-    getState(): { playlistName: string | null; track: Pick<Track, 'name' | 'artists' | 'thumbsUp' | 'thumbsDown'> | null };
+    getState(): { track: Pick<Track, 'name' | 'artists' | 'thumbsUp' | 'thumbsDown'> | null };
     setThumbsUp(track: TrackKey, count: number): boolean;
     setThumbsDown(track: TrackKey, count: number): boolean;
   };
@@ -332,10 +332,10 @@ export async function castVote(
     return { status: 'no-track', playlistName: found.playlist.name };
   }
 
-  if (deps.playback.getState().playlistName === found.playlist.name) {
-    if (direction === 'up') deps.playback.setThumbsUp(key, count);
-    else deps.playback.setThumbsDown(key, count);
-  }
+  // Counts are per song, so the live queue shows it whichever playlist the vote
+  // came through (a no-op when the song isn't queued).
+  if (direction === 'up') deps.playback.setThumbsUp(key, count);
+  else deps.playback.setThumbsDown(key, count);
   return { status: 'ok', playlistName: found.playlist.name, count };
 }
 
