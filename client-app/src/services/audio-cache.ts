@@ -38,7 +38,25 @@ type TrackKey = Pick<Track, 'name' | 'artists'>;
 const keyOf = (t: TrackKey) => JSON.stringify([t.name, t.artists]);
 const queryOf = (t: TrackKey) => `${t.name} ${t.artists.join(' ')}`;
 
-/** One song's audio, downloaded once and replayable to any number of readers. */
+/** A reader of one song, and the audio it hasn't been handed yet. */
+interface ReaderEntry {
+  reader: Readable;
+  /** Chunks not yet pushed to `reader`. */
+  queue: Buffer[];
+  queued: number;
+  /** The reader asked for data (`_read`) and hasn't been pushed any since. */
+  wanting: boolean;
+}
+
+/**
+ * One song's audio, downloaded once and replayable to any number of readers.
+ *
+ * Each reader is handed one chunk per `_read`, and its end only once every
+ * chunk has been taken. `demuxProbe` relies on this: once it has found the
+ * format it puts the bytes it read back with `push()`, which fails (and kills
+ * the song) if the end was already queued, and lands out of order if later
+ * chunks were already buffered in the reader.
+ */
 class BufferedSong {
   readonly track: TrackKey;
   readonly ready: Promise<'ok' | 'none'>;
@@ -52,9 +70,7 @@ class BufferedSong {
   private chunks: Buffer[] = [];
   private retained = 0;
   private replayable = true;
-  private readers = new Set<Readable>();
-  /** Readers that asked for more data (`_read`) and haven't been pushed any since. */
-  private wanting = new Set<Readable>();
+  private readers = new Set<ReaderEntry>();
 
   constructor(
     track: TrackKey,
@@ -112,9 +128,10 @@ class BufferedSong {
         this.retained = 0;
       }
     }
-    for (const reader of this.readers) {
-      this.wanting.delete(reader);
-      reader.push(chunk);
+    for (const entry of this.readers) {
+      entry.queue.push(chunk);
+      entry.queued += chunk.length;
+      this.feed(entry);
     }
     this.updateFlow();
   }
@@ -124,8 +141,23 @@ class BufferedSong {
     this.ended = true;
     // yt-dlp exited without audio (e.g. a transient 403): don't reuse it
     if (this.bytes === 0) this.failed = true;
-    for (const reader of this.readers) reader.push(null);
+    for (const entry of this.readers) this.feed(entry);
     if (!this.destroyed) this.onEnded();
+  }
+
+  /** Hand a reader that asked for data its next chunk, or its end once it has them all. */
+  private feed(entry: ReaderEntry): void {
+    if (!entry.wanting) return;
+    const chunk = entry.queue.shift();
+    if (chunk) {
+      entry.queued -= chunk.length;
+      entry.wanting = false;
+      entry.reader.push(chunk);
+    } else if (this.ended) {
+      entry.wanting = false;
+      this.readers.delete(entry);
+      entry.reader.push(null);
+    }
   }
 
   /** Pause the download when nothing needs more data yet, resume when something does. */
@@ -134,10 +166,8 @@ class BufferedSong {
     const pause =
       (!this.serving && this.bytes >= this.opts.prefetchMaxBytes) ||
       (this.replayable && this.readers.size === 0 && this.retained >= this.opts.retainMaxBytes) ||
-      // Node calls _read() before taking the chunk it hands out, so a reader can
-      // still look full when it asks for more. It won't ask again until it gets
-      // a push, so a reader that asked must never hold the download paused.
-      [...this.readers].some(r => !this.wanting.has(r) && r.readableLength >= r.readableHighWaterMark);
+      // A reader that's behind by its high-water mark holds the download until it catches up
+      [...this.readers].some(e => e.queued >= this.opts.readerHighWaterMark);
     if (pause) this.source.pause();
     else this.source.resume();
   }
@@ -145,33 +175,34 @@ class BufferedSong {
   /** A new stream of the song from the start, or null if it's too long to replay. */
   reader(): Readable | null {
     if (!this.replayable || this.destroyed) return null;
-    const reader = new Readable({
-      highWaterMark: this.opts.readerHighWaterMark,
-      read: () => {
-        if (this.readers.has(reader)) this.wanting.add(reader);
-        this.updateFlow();
-      },
+    const entry: ReaderEntry = {
+      // Holds no read-ahead of its own: the queue is the buffer (see the class comment)
+      reader: new Readable({
+        highWaterMark: 0,
+        read: () => {
+          entry.wanting = true;
+          this.feed(entry);
+          this.updateFlow();
+        },
+      }),
+      queue: [...this.chunks],
+      queued: this.retained,
+      wanting: false,
+    };
+    entry.reader.on('error', () => {});
+    entry.reader.once('close', () => {
+      this.readers.delete(entry);
+      this.updateFlow();
     });
-    reader.on('error', () => {});
-    for (const chunk of this.chunks) reader.push(chunk);
+    this.readers.add(entry);
     if (!this.opts.replayable) {
       // Hand what was buffered to this one reader and keep nothing for replays
       this.replayable = false;
       this.chunks = [];
       this.retained = 0;
     }
-    if (this.ended) {
-      reader.push(null);
-    } else {
-      this.readers.add(reader);
-      reader.once('close', () => {
-        this.readers.delete(reader);
-        this.wanting.delete(reader);
-        this.updateFlow();
-      });
-    }
     this.updateFlow();
-    return reader;
+    return entry.reader;
   }
 
   /** Stop the download and end every reader. */
@@ -179,9 +210,8 @@ class BufferedSong {
     if (this.destroyed) return;
     this.destroyed = true;
     this.handle?.cancel();
-    for (const reader of this.readers) reader.push(null);
+    for (const entry of this.readers) entry.reader.push(null);
     this.readers.clear();
-    this.wanting.clear();
     this.chunks = [];
     this.retained = 0;
   }
