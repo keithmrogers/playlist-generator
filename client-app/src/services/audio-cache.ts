@@ -53,6 +53,8 @@ class BufferedSong {
   private retained = 0;
   private replayable = true;
   private readers = new Set<Readable>();
+  /** Readers that asked for more data (`_read`) and haven't been pushed any since. */
+  private wanting = new Set<Readable>();
 
   constructor(
     track: TrackKey,
@@ -110,7 +112,10 @@ class BufferedSong {
         this.retained = 0;
       }
     }
-    for (const reader of this.readers) reader.push(chunk);
+    for (const reader of this.readers) {
+      this.wanting.delete(reader);
+      reader.push(chunk);
+    }
     this.updateFlow();
   }
 
@@ -129,7 +134,10 @@ class BufferedSong {
     const pause =
       (!this.serving && this.bytes >= this.opts.prefetchMaxBytes) ||
       (this.replayable && this.readers.size === 0 && this.retained >= this.opts.retainMaxBytes) ||
-      [...this.readers].some(r => r.readableLength >= r.readableHighWaterMark);
+      // Node calls _read() before taking the chunk it hands out, so a reader can
+      // still look full when it asks for more. It won't ask again until it gets
+      // a push, so a reader that asked must never hold the download paused.
+      [...this.readers].some(r => !this.wanting.has(r) && r.readableLength >= r.readableHighWaterMark);
     if (pause) this.source.pause();
     else this.source.resume();
   }
@@ -139,7 +147,10 @@ class BufferedSong {
     if (!this.replayable || this.destroyed) return null;
     const reader = new Readable({
       highWaterMark: this.opts.readerHighWaterMark,
-      read: () => this.updateFlow(),
+      read: () => {
+        if (this.readers.has(reader)) this.wanting.add(reader);
+        this.updateFlow();
+      },
     });
     reader.on('error', () => {});
     for (const chunk of this.chunks) reader.push(chunk);
@@ -155,6 +166,7 @@ class BufferedSong {
       this.readers.add(reader);
       reader.once('close', () => {
         this.readers.delete(reader);
+        this.wanting.delete(reader);
         this.updateFlow();
       });
     }
@@ -169,6 +181,7 @@ class BufferedSong {
     this.handle?.cancel();
     for (const reader of this.readers) reader.push(null);
     this.readers.clear();
+    this.wanting.clear();
     this.chunks = [];
     this.retained = 0;
   }

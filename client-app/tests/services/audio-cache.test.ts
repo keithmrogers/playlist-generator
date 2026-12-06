@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals';
-import { PassThrough, Readable } from 'stream';
+import { PassThrough, Readable, Writable } from 'stream';
 import { AudioCache } from '../../src/services/audio-cache.js';
 
 const songA = { name: 'Song A', artists: ['X'] };
@@ -115,6 +115,35 @@ describe('AudioCache', () => {
     a.write(Buffer.alloc(32));
     await tick();
     expect(a.isPaused()).toBe(true);
+  });
+
+  it('keeps feeding a slow listener after pausing for backpressure (no stall mid-song)', async () => {
+    cache = make({ readerHighWaterMark: 16 * 1024 });
+    const audio = await cache.open(songA);
+    let received = 0;
+    const done = new Promise<void>(resolve => {
+      const slow = new Writable({
+        highWaterMark: 4 * 1024,
+        write: (chunk: Buffer, _enc, cb) => {
+          received += chunk.length;
+          setImmediate(cb);
+        },
+      });
+      slow.on('finish', () => resolve());
+      audio!.stream.pipe(slow);
+    });
+
+    // yt-dlp writes much faster than real time, in 4 KB chunks
+    const a = source(songA)!.stream;
+    void (async () => {
+      for (let i = 0; i < 64; i++) {
+        if (!a.write(Buffer.alloc(4 * 1024))) await new Promise(r => a.once('drain', r));
+      }
+      a.end();
+    })();
+
+    await Promise.race([done, tick(2_000)]);
+    expect(received).toBe(64 * 4 * 1024);
   });
 
   it('downloads again when a song is too long to keep for replays', async () => {
