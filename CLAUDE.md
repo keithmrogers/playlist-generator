@@ -83,7 +83,7 @@ This is a TypeScript/Node.js HTTP server that streams ambient D&D music playlist
 - Tests use ESM mocking: call `jest.unstable_mockModule(...)` at top level, then `await import('../../src/....js')` the subject afterwards. A static import or `jest.mock` hoisting won't see the mocks.
 - Never spawn real yt-dlp, hit YouTube or log in to Discord. Mock `child_process`, `youtube-dl-exec` and the Discord service.
 - `PlaybackState` starts a 200ms interval in its constructor. Call `destroy()` in `afterEach`, and prefer fake timers for poll-loop tests.
-- `tests/discord-playback.test.ts` plays real WebM/Opus files (`tests/fixtures/audio/`, 3 s each) through the real `AudioCache`, `demuxProbe` and a real `AudioPlayer` with no voice connection, with only yt-dlp faked. It checks every song plays all its frames, songs change quickly, and only one download runs at a time. Extend it for any change to Discord playback. It does not cover the voice connection itself (UDP, network) or the CPU load of real yt-dlp.
+- `tests/discord-playback.test.ts` plays real WebM/Opus files (`tests/fixtures/audio/`, 3 s each) through the real `AudioCache`, `demuxProbe` and a real `AudioPlayer` with no voice connection, with only yt-dlp faked. It checks every song plays all its frames (including a next song that is still downloading at the song change), songs change quickly, and only one download runs at a time. On failure it reports what played, the player state and errors, and what the soundboard sees. Extend it for any change to Discord playback. It does not cover the voice connection itself (UDP, network) or the CPU load of real yt-dlp.
 
 ## Agent fleet
 

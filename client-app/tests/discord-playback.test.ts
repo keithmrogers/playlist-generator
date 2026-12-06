@@ -16,6 +16,9 @@ const SONG_MS = 3_000;
 interface Download { name: string; done: boolean; cancelled: boolean }
 const downloads: Download[] = [];
 let searchDelayMs: (name: string) => number = () => 0;
+/** Lets a test hold a download partway: it stops after `atBytes` until `until` resolves. */
+let holdDownload: (index: number) => { atBytes: number; until: Promise<unknown>; thenChunkEveryMs?: number } | undefined =
+  () => undefined;
 
 jest.unstable_mockModule('../src/services/youtube-service.js', () => ({
   YouTubeService: class {
@@ -31,8 +34,27 @@ jest.unstable_mockModule('../src/services/youtube-service.js', () => ({
       // Like yt-dlp's stdout: a 64 KB pipe, written as fast as backpressure allows
       const out = new PassThrough({ highWaterMark: 64 * 1024 });
       let offset = 0;
+      const hold = holdDownload(downloads.length - 1);
+      let held = false;
+      let trickling = false;
+      const writeOne = () => {
+        if (dl.cancelled || offset >= data.length) return pump();
+        const chunk = data.subarray(offset, offset + 4096);
+        offset += chunk.length;
+        out.write(chunk);
+        pump();
+      };
       const pump = () => {
         while (!dl.cancelled && offset < data.length) {
+          if (hold && !held && offset >= hold.atBytes) {
+            held = true;
+            return void hold.until.then(pump);
+          }
+          if (held && hold?.thenChunkEveryMs && !trickling) {
+            // Then the rest arrives slowly, like a throttled YouTube download
+            trickling = true;
+            return void setTimeout(() => ((trickling = false), writeOne()), hold.thenChunkEveryMs);
+          }
           const chunk = data.subarray(offset, offset + 4096);
           offset += chunk.length;
           if (!out.write(chunk)) return void out.once('drain', pump);
@@ -66,8 +88,10 @@ function fakeDiscord() {
   const plays: Play[] = [];
   const errors: string[] = [];
   let maxLiveDownloads = 0;
+  let statusSince = 0;
   player.on('error', e => errors.push(e.message));
   player.on('stateChange', (oldState, newState) => {
+    if (oldState.status !== newState.status) statusSince = Date.now();
     const live = downloads.filter(d => !d.done && !d.cancelled).length;
     maxLiveDownloads = Math.max(maxLiveDownloads, live);
     if (newState.status === voice.AudioPlayerStatus.Playing && oldState.status !== voice.AudioPlayerStatus.Playing) {
@@ -86,16 +110,25 @@ function fakeDiscord() {
     getPlayerStatus: () => player.state.status,
     isVoiceReady: () => true,
   };
-  return { discord, player, plays, errors, maxLive: () => maxLiveDownloads };
+  return { discord, player, plays, errors, maxLive: () => maxLiveDownloads, statusSince: () => statusSince };
 }
 
 const track = (name: string) => ({ name, artists: ['Tester'] });
 const playlist = { name: 'Tavern', tracks: ['song-a', 'song-b', 'song-c'].map(track) };
 
-const waitFor = async (cond: () => boolean, timeoutMs: number) => {
+/** Wait for `cond`; on timeout, fail with what Discord played and where the player is stuck. */
+const waitFor = async (d: ReturnType<typeof fakeDiscord>, cond: () => boolean, timeoutMs: number) => {
   const until = Date.now() + timeoutMs;
   while (!cond()) {
-    if (Date.now() > until) throw new Error('timed out');
+    if (Date.now() > until) {
+      const plays = d.plays.map(p => `${p.title} (${p.playedMs ?? 'still playing'} ms)`).join(', ') || 'nothing';
+      throw new Error(
+        `timed out. Played: ${plays}. Player now: ${d.player.state.status}` +
+          (d.statusSince() ? ` for ${Date.now() - d.statusSince()} ms` : '') +
+          `. Player errors: ${JSON.stringify(d.errors)}` +
+          `. Soundboard sees: ${JSON.stringify(state && { song: state.getState().track?.name, playerStatus: state.getState().playerStatus, loading: state.getState().loading })}`
+      );
+    }
     await new Promise(r => setTimeout(r, 50));
   }
 };
@@ -106,6 +139,7 @@ let player: ReturnType<typeof fakeDiscord>['player'] | undefined;
 beforeEach(() => {
   downloads.length = 0;
   searchDelayMs = () => 0;
+  holdDownload = () => undefined;
 });
 afterEach(() => {
   state?.destroy();
@@ -120,7 +154,7 @@ it('plays every song of a playlist to its end, one after another, one download a
   await state.load(playlist);
 
   // Three songs, then the first one again
-  await waitFor(() => d.plays.length >= 4, 4 * SONG_MS + 5_000);
+  await waitFor(d, () => d.plays.length >= 4, 4 * SONG_MS + 5_000);
 
   expect(d.errors).toEqual([]);
   const finished = d.plays.slice(0, 3);
@@ -145,23 +179,45 @@ it('still plays the next song in full when its download was not ready in time', 
   searchDelayMs = () => (searches++ === 0 ? 0 : SONG_MS + 500);
   await state.load(playlist);
 
-  await waitFor(() => d.plays.length >= 3, 3 * SONG_MS + 10_000);
+  await waitFor(d, () => d.plays.length >= 3, 3 * SONG_MS + 10_000);
 
   expect(d.errors).toEqual([]);
   for (const play of d.plays.slice(0, 2)) expect(play.playedMs).toBeGreaterThanOrEqual(SONG_MS - 40);
   expect(d.maxLive()).toBeLessThanOrEqual(1);
 }, 30_000);
 
+it('plays the next song in full when it is still downloading at the song change', async () => {
+  const d = fakeDiscord();
+  player = d.player;
+  state = new PlaybackState(d.discord as any);
+  // The second download stops after 16 KB (more than demuxProbe needs, in
+  // several chunks) until the first song has finished playing, as when YouTube
+  // is slower than the song
+  const firstSongDone = new Promise<void>(resolve => {
+    d.player.on('stateChange', (o, n) => {
+      if (o.status === voice.AudioPlayerStatus.Playing && n.status === voice.AudioPlayerStatus.Idle) resolve();
+    });
+  });
+  // 4 KB every 200 ms is 20 KB/s, a little faster than the song plays (12 KB/s)
+  holdDownload = index => (index === 1 ? { atBytes: 16 * 1024, until: firstSongDone, thenChunkEveryMs: 200 } : undefined);
+  await state.load(playlist);
+
+  await waitFor(d, () => d.plays.length >= 2 && d.plays[1]!.playedMs !== undefined, 2 * SONG_MS + 5_000);
+
+  expect(d.errors).toEqual([]);
+  for (const play of d.plays.slice(0, 2)) expect(play.playedMs).toBeGreaterThanOrEqual(SONG_MS - 40);
+}, 20_000);
+
 it('switches playlist mid-song and plays the new song in full', async () => {
   const d = fakeDiscord();
   player = d.player;
   state = new PlaybackState(d.discord as any);
   await state.load(playlist);
-  await waitFor(() => d.plays.length >= 1, 5_000);
+  await waitFor(d, () => d.plays.length >= 1, 5_000);
   await new Promise(r => setTimeout(r, 1_000));
 
   await state.load({ name: 'Combat', tracks: [track('song-c'), track('song-a')] });
-  await waitFor(() => d.plays.length >= 3 && d.plays[2]!.playedMs !== undefined, 3 * SONG_MS + 5_000);
+  await waitFor(d, () => d.plays.length >= 3 && d.plays[2]!.playedMs !== undefined, 3 * SONG_MS + 5_000);
 
   expect(d.errors).toEqual([]);
   // The first song was cut; the next two (the new playlist) played in full
