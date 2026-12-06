@@ -11,6 +11,7 @@ import { TrackEditsStore } from './services/track-edits.js';
 import { NowPlayingSync, castVote, handleVoteButton } from './services/now-playing-message.js';
 import type { VoteDeps } from './services/now-playing-message.js';
 import { DATA_FOLDER, PLAYLIST_FOLDER } from './config.js';
+import { audioDebug } from './services/audio-debug.js';
 
 const token = process.env['DISCORD_TOKEN'];
 const channelId = process.env['DISCORD_VOICE_CHANNEL_ID'];
@@ -318,6 +319,25 @@ app.get('/debug', (_req, res) => {
     playback: playback.getState(),
     prefetch: { discord: playback.audioStatus(), local: localAudio.status() },
   });
+});
+
+// Audio debug log as plain text (readable on a phone). `?verbose=on|off`
+// switches detailed logging (also printed to the server log) at runtime.
+app.get('/debug/audio', (req, res) => {
+  const v = String(req.query['verbose'] ?? '').toLowerCase();
+  if (['on', '1', 'true'].includes(v)) audioDebug.setVerbose(true);
+  else if (['off', '0', 'false'].includes(v)) audioDebug.setVerbose(false);
+  const events = audioDebug.recent();
+  res.type('text/plain').setHeader('Cache-Control', 'no-store');
+  res.send(
+    [
+      `verbose: ${audioDebug.verbose ? 'on' : 'off'} (switch with ?verbose=on or ?verbose=off)`,
+      `events: ${events.length}, oldest first`,
+      '',
+      ...events,
+      '',
+    ].join('\n')
+  );
 });
 
 app.get('/status', (req, res) => {

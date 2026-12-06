@@ -1,5 +1,6 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, Client, GatewayIntentBits, MessageFlags, VoiceBasedChannel } from 'discord.js';
 import type { Interaction } from 'discord.js';
+import { audioEvent } from './audio-debug.js';
 import { joinVoiceChannel, createAudioPlayer, AudioPlayer, AudioResource, VoiceConnection, AudioPlayerStatus, getVoiceConnection, VoiceConnectionStatus, entersState } from '@discordjs/voice';
 import { NOTHING_PLAYING } from './now-playing-message.js';
 import type { NowPlayingPoster, NowPlayingView } from './now-playing-message.js';
@@ -158,6 +159,7 @@ export class DiscordService implements NowPlayingPoster {
     });
 
     connection.on('stateChange', (oldState: any, newState: any) => {
+      if (oldState.status !== newState.status) audioEvent('voice', `connection ${oldState.status} → ${newState.status}`);
       //https://github.com/discordjs/discord.js/issues/9185#issuecomment-1452514375
       const networkStateChangeHandler = (newNetworkState: any) => {
         const newUdp = Reflect.get(newNetworkState, 'udp');
@@ -228,6 +230,13 @@ export class DiscordService implements NowPlayingPoster {
       this.player.on('error', (error) => {
         this.lastPlayerError = error.message;
         console.warn(`AudioPlayer error: ${error.message}`);
+        audioEvent('discord-player', `error: ${error.message}`);
+      });
+      this.player.on('stateChange', (oldState: any, newState: any) => {
+        if (oldState.status === newState.status) return;
+        const played = oldState.resource ? `, ${Math.round(oldState.resource.playbackDuration / 1000)}s played` : '';
+        const title = (newState.resource ?? oldState.resource)?.metadata?.title;
+        audioEvent('discord-player', `${oldState.status} → ${newState.status}${title ? ` ("${title}"${played})` : ''}`);
       });
     }
     // Re-subscribe every play attempt in case the voice connection was recreated.

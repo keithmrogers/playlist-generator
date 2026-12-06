@@ -224,8 +224,9 @@ describe('AudioCache', () => {
     await tick();
 
     expect(cache.status()).toEqual({
-      current: { name: 'Song A', bytes: 5, ended: false },
-      next: { name: 'Song B', bytes: 0, ended: false, failed: false },
+      // Nothing has read Song A yet: its 5 bytes are the reader's backlog
+      current: { name: 'Song A', bytes: 5, ended: false, paused: false, backlogBytes: 5 },
+      next: { name: 'Song B', bytes: 0, ended: false, failed: false, paused: false },
     });
   });
 });

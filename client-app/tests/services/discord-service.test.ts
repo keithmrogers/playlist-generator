@@ -171,3 +171,28 @@ describe('DiscordService now-playing message', () => {
     expect(discord.onButton).not.toHaveBeenCalled();
   });
 });
+
+describe('audio debug log', () => {
+  it("records the Discord player's state changes and errors", async () => {
+    const { EventEmitter } = await import('events');
+    const { createAudioPlayer } = await import('@discordjs/voice');
+    const { audioDebug } = await import('../../src/services/audio-debug.js');
+    const player = Object.assign(new EventEmitter(), { play: jest.fn() });
+    (createAudioPlayer as jest.Mock).mockReturnValue(player);
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    audioDebug.clear();
+
+    const service = new DiscordService('token', 'channel');
+    service.playNow({} as any);
+    const resource = { metadata: { title: 'Tavern Song' }, playbackDuration: 61_000 };
+    player.emit('stateChange', { status: 'buffering', resource }, { status: 'playing', resource });
+    player.emit('stateChange', { status: 'playing', resource }, { status: 'idle' });
+    player.emit('error', new Error('stream.push() after EOF'));
+
+    const log = audioDebug.recent().join('\n');
+    expect(log).toContain('[discord-player] buffering → playing ("Tavern Song", 61s played)');
+    expect(log).toContain('[discord-player] playing → idle ("Tavern Song", 61s played)');
+    expect(log).toContain('[discord-player] error: stream.push() after EOF');
+    warn.mockRestore();
+  });
+});

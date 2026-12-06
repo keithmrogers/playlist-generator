@@ -79,6 +79,7 @@ jest.unstable_mockModule('../src/services/youtube-service.js', () => ({
 
 const voice = await import('@discordjs/voice');
 const { PlaybackState } = await import('../src/playback-state.js');
+const { audioDebug } = await import('../src/services/audio-debug.js');
 
 interface Play { title: string; startedAt: number; endedAt?: number; playedMs?: number }
 
@@ -126,7 +127,8 @@ const waitFor = async (d: ReturnType<typeof fakeDiscord>, cond: () => boolean, t
         `timed out. Played: ${plays}. Player now: ${d.player.state.status}` +
           (d.statusSince() ? ` for ${Date.now() - d.statusSince()} ms` : '') +
           `. Player errors: ${JSON.stringify(d.errors)}` +
-          `. Soundboard sees: ${JSON.stringify(state && { song: state.getState().track?.name, playerStatus: state.getState().playerStatus, loading: state.getState().loading })}`
+          `. Soundboard sees: ${JSON.stringify(state && { song: state.getState().track?.name, playerStatus: state.getState().playerStatus, loading: state.getState().loading })}` +
+          `\nAudio debug log (last 30):\n${audioDebug.recent().slice(-30).join('\n')}`
       );
     }
     await new Promise(r => setTimeout(r, 50));
@@ -137,6 +139,7 @@ let state: InstanceType<typeof PlaybackState> | undefined;
 let player: ReturnType<typeof fakeDiscord>['player'] | undefined;
 
 beforeEach(() => {
+  audioDebug.clear();
   downloads.length = 0;
   searchDelayMs = () => 0;
   holdDownload = () => undefined;
@@ -168,6 +171,22 @@ it('plays every song of a playlist to its end, one after another, one download a
     expect(d.plays[i]!.startedAt - d.plays[i - 1]!.endedAt!).toBeLessThan(1_000);
   }
   expect(d.maxLive()).toBeLessThanOrEqual(1);
+
+  // The always-on debug log tells the story of each song change
+  const log = audioDebug.recent().join('\n');
+  const second = d.plays[1]!.title;
+  for (const expected of [
+    `[playback] load playlist "Tavern" (3 songs)`,
+    `[discord-cache] next song "${second}" (Tester): waits for the current download to end`,
+    `[discord-cache] prefetch of "${second}" (Tester) can start now`,
+    `[playback] starting "${second}" (Tester) (2/3)`,
+    `[discord-cache] open "${second}" (Tester): prefetched (`,
+    `[playback] format webm/opus found after`,
+    `[discord-cache] "${second}" (Tester): reader got the whole song`,
+    `ended (player playing → idle): next song`,
+  ]) {
+    expect(log).toContain(expected);
+  }
 }, 25_000);
 
 it('still plays the next song in full when its download was not ready in time', async () => {
