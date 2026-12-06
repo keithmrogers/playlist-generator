@@ -70,7 +70,9 @@ export class PlaybackState {
     this.discord = discord;
     const cache = cachePath ? new YouTubeCache(cachePath) : undefined;
     this.yt = new YouTubeService(cache);
-    this.audio = new AudioCache(this.yt, 'webm');
+    // One yt-dlp at a time and no replay buffer: Discord needs every 20 ms
+    // frame on time, so keep CPU/GC spikes away from playback (#37)
+    this.audio = new AudioCache(this.yt, 'webm', { prefetchAfter: 'downloaded', replayable: false });
     this.pollInterval = setInterval(() => this.poll(), 200);
   }
 
