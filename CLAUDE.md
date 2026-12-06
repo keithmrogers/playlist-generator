@@ -63,6 +63,7 @@ This is a TypeScript/Node.js HTTP server that streams ambient D&D music playlist
 - **Button `custom_id`:** `vote:up|down:<playlist>|<song>|<artist>...` (only `%`, `|` and `#` escaped, as `%25`, `%7C`, `%23`, so a payload never starts with the hashed-id marker `#`). Discord caps it at 100 characters; a longer one becomes `vote:<dir>:#<hash>`, looked up in memory, so after a restart such a button replies "That button is no longer active".
 - **Votes: one per voter per song play.** `castVote()` is the single vote path, used by the thumbs-up route (voter `soundboard`) and the Discord buttons (voter `discord:<userId>`). They share one per-play voter set, reset when the track changes or (Discord mode) the same song starts again. A repeat vote (either button) changes nothing: Discord replies ephemerally "You already voted on this song", the route returns `alreadyVoted: true`. A vote for a song that isn't playing now is still counted, without touching the message. Counts are saved via `thumbsUpTrack`/`setThumbsUp` or `thumbsDownTrack`/`setThumbsDown`. Thumbs-down is a count only: nothing is skipped or removed. Discord interactions are deferred (ephemeral) before writing to disk; handler errors are logged, never thrown into playback.
 - **Discord permissions:** in the voice channel the bot needs Connect and Speak (audio), plus View Channel, Send Messages and Read Message History (the now-playing message). Button clicks need only the `Guilds` gateway intent; no privileged intents.
+- **Audio debug log (`src/services/audio-debug.ts`):** `audioEvent(source, message, detail?)` records playback events: songs starting and ending, cache opens, downloads requested/started/ended/dropped, prefetch decisions, Discord player state changes and errors, voice connection changes. Key events are always kept in memory (the last 500) and printed nowhere; `GET /debug/audio` shows them as plain text (readable on a phone), so after a problem the history is there without a restart. Verbose mode (`AUDIO_DEBUG=1`, or `GET /debug/audio?verbose=on` / `off` at runtime) also records a snapshot every 5 s (player status, `loading`, download progress, paused state and reader backlog) and prints every event to the server log as `[audio-debug] ...`. Keep events to a few per song (no per-chunk logging) so 500 covers a session. `GET /debug` (JSON) also shows the caches' `status()`.
 - **SSE:** `GET /status` uses Server-Sent Events (one-way, browser auto-reconnects). State is pushed to all connected clients on every player status change (within 200ms poll interval).
 
 ## Invariants (don't break these)
@@ -97,6 +98,7 @@ DISCORD_VOICE_CHANNEL_ID    # required
 PORT                        # optional, default 3000
 PLAYLIST_FOLDER             # optional, default ./playlists (read-only is fine)
 DATA_FOLDER                 # optional, default ./data; must be writable (soundboard edits)
+AUDIO_DEBUG                 # optional; 1 starts the audio debug log verbose (see "Audio debug log")
 ```
 
 ## Playlist Format
