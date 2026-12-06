@@ -3,8 +3,14 @@ import type { Track } from './playlist-service.js';
 import type { AudioFormat, AudioStreamHandle, YouTubeService } from './youtube-service.js';
 
 export interface AudioCacheOptions {
-  /** Wait this long after a song starts before fetching the next one, so the
-   *  current song's download gets going first. */
+  /** When to start downloading the next song:
+   *  - `'delay'`: `prefetchDelayMs` after `prefetch()` is called, so the
+   *    current song's download gets going first (local/browser mode).
+   *  - `'downloaded'`: only once the current song has finished downloading, so
+   *    two yt-dlp processes never run at once (Discord, which needs every 20 ms
+   *    audio frame on time and has no client buffer to hide CPU spikes). */
+  prefetchAfter?: 'delay' | 'downloaded';
+  /** With `prefetchAfter: 'delay'`, wait this long before fetching the next song. */
   prefetchDelayMs?: number;
   /** A prefetched song stops downloading at this size until it's played. */
   prefetchMaxBytes?: number;
@@ -13,13 +19,19 @@ export interface AudioCacheOptions {
   retainMaxBytes?: number;
   /** Buffer per reader before the download is paused (backpressure). */
   readerHighWaterMark?: number;
+  /** Keep a song's audio for replays (`retainMaxBytes`). When false, audio is
+   *  only held until the first reader takes it, and opening the same song
+   *  again downloads it again (Discord reads each song once). */
+  replayable?: boolean;
 }
 
 const DEFAULTS: Required<AudioCacheOptions> = {
+  prefetchAfter: 'delay',
   prefetchDelayMs: 3_000,
   prefetchMaxBytes: 8 * 1024 * 1024,
   retainMaxBytes: 32 * 1024 * 1024,
   readerHighWaterMark: 1024 * 1024,
+  replayable: true,
 };
 
 type TrackKey = Pick<Track, 'name' | 'artists'>;
@@ -42,7 +54,12 @@ class BufferedSong {
   private replayable = true;
   private readers = new Set<Readable>();
 
-  constructor(track: TrackKey, private opts: Required<AudioCacheOptions>, start: () => Promise<AudioStreamHandle | null>) {
+  constructor(
+    track: TrackKey,
+    private opts: Required<AudioCacheOptions>,
+    start: () => Promise<AudioStreamHandle | null>,
+    private onEnded: () => void = () => {}
+  ) {
     this.track = track;
     this.ready = start().then(
       handle => {
@@ -103,6 +120,7 @@ class BufferedSong {
     // yt-dlp exited without audio (e.g. a transient 403): don't reuse it
     if (this.bytes === 0) this.failed = true;
     for (const reader of this.readers) reader.push(null);
+    if (!this.destroyed) this.onEnded();
   }
 
   /** Pause the download when nothing needs more data yet, resume when something does. */
@@ -125,6 +143,12 @@ class BufferedSong {
     });
     reader.on('error', () => {});
     for (const chunk of this.chunks) reader.push(chunk);
+    if (!this.opts.replayable) {
+      // Hand what was buffered to this one reader and keep nothing for replays
+      this.replayable = false;
+      this.chunks = [];
+      this.retained = 0;
+    }
     if (this.ended) {
       reader.push(null);
     } else {
@@ -164,16 +188,20 @@ export interface AudioCacheStatus {
  *   prefetched download when it's the song that was fetched ahead. Opening a
  *   different song drops the old ones and stops their downloads.
  * - `prefetch(track)` starts fetching the next song in the background after
- *   `prefetchDelayMs`, up to `prefetchMaxBytes` until it plays.
+ *   `prefetchDelayMs` (or, with `prefetchAfter: 'downloaded'`, once the current
+ *   song has finished downloading), up to `prefetchMaxBytes` until it plays.
  *
  * Opening the same song again (Safari probes a media URL, then re-requests it)
- * replays from the buffer instead of downloading it twice.
+ * replays from the buffer instead of downloading it twice (unless
+ * `replayable: false`).
  */
 export class AudioCache {
   private songs = new Map<string, BufferedSong>();
   private currentKey?: string;
   private nextKey?: string;
   private prefetchTimer?: ReturnType<typeof setTimeout>;
+  /** With `prefetchAfter: 'downloaded'`: the next song, waiting for the current download to finish */
+  private pendingPrefetch?: { key: string; track: TrackKey };
   private opts: Required<AudioCacheOptions>;
 
   constructor(private yt: YouTubeService, private format: AudioFormat, opts: AudioCacheOptions = {}) {
@@ -181,12 +209,20 @@ export class AudioCache {
   }
 
   private start(track: TrackKey): BufferedSong {
-    const song = new BufferedSong(track, this.opts, async () => {
-      const video = await this.yt.search(queryOf(track));
-      if (!video) return null;
-      return this.yt.openAudio(video.url, this.format);
-    });
-    this.songs.set(keyOf(track), song);
+    const key = keyOf(track);
+    const song = new BufferedSong(
+      track,
+      this.opts,
+      async () => {
+        const video = await this.yt.search(queryOf(track));
+        if (!video) return null;
+        return this.yt.openAudio(video.url, this.format);
+      },
+      () => {
+        if (this.currentKey === key && this.songs.get(key) === song) this.startPendingPrefetch();
+      }
+    );
+    this.songs.set(key, song);
     return song;
   }
 
@@ -199,6 +235,25 @@ export class AudioCache {
   private cancelPrefetchTimer(): void {
     if (this.prefetchTimer) clearTimeout(this.prefetchTimer);
     this.prefetchTimer = undefined;
+    this.pendingPrefetch = undefined;
+  }
+
+  /**
+   * Start the waiting prefetch (`prefetchAfter: 'downloaded'`) unless the
+   * current song is still downloading. A pending prefetch that is no longer
+   * the next song, or is already held, is dropped.
+   */
+  private startPendingPrefetch(): void {
+    const pending = this.pendingPrefetch;
+    if (!pending) return;
+    if (this.nextKey !== pending.key || this.songs.has(pending.key)) {
+      this.pendingPrefetch = undefined;
+      return;
+    }
+    const current = this.currentKey === undefined ? undefined : this.songs.get(this.currentKey);
+    if (current && !current.ended && !current.failed) return;
+    this.pendingPrefetch = undefined;
+    this.start(pending.track);
   }
 
   /**
@@ -222,16 +277,23 @@ export class AudioCache {
     song ??= this.start(track);
     song.serve();
 
+    // Already downloaded (e.g. a fully prefetched song): the next one can start
+    this.startPendingPrefetch();
+
     let result: 'ok' | 'none';
     try {
       result = await song.ready;
     } catch (err) {
-      if (this.songs.get(key) === song) this.forget(key);
+      if (this.songs.get(key) === song) {
+        this.forget(key);
+        this.startPendingPrefetch();
+      }
       throw err;
     }
     if (this.songs.get(key) !== song) throw new Error('Another song was opened meanwhile');
     if (result === 'none') {
       this.forget(key);
+      this.startPendingPrefetch();
       return null;
     }
 
@@ -255,6 +317,11 @@ export class AudioCache {
 
     this.nextKey = key;
     if (this.songs.has(key)) return;
+    if (this.opts.prefetchAfter === 'downloaded') {
+      this.pendingPrefetch = { key, track };
+      this.startPendingPrefetch();
+      return;
+    }
     this.prefetchTimer = setTimeout(() => {
       this.prefetchTimer = undefined;
       if (this.nextKey === key && !this.songs.has(key)) this.start(track);
@@ -265,6 +332,8 @@ export class AudioCache {
   dropCurrent(): void {
     if (this.currentKey !== this.nextKey) this.forget(this.currentKey);
     this.currentKey = undefined;
+    // Nothing is downloading for playback now, so a waiting prefetch can go
+    this.startPendingPrefetch();
   }
 
   /** Drop everything (playlist switch, shutdown). */

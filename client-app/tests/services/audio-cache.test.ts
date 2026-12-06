@@ -198,3 +198,181 @@ describe('AudioCache', () => {
     });
   });
 });
+
+describe('AudioCache defaults (local/mp3 mode, as server.ts builds it)', () => {
+  let yt: ReturnType<typeof fakeYt>['yt'];
+  let source: ReturnType<typeof fakeYt>['source'];
+  let cache: AudioCache;
+
+  beforeEach(() => {
+    // Fake only timers: streams need the real nextTick/setImmediate
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    ({ yt, source } = fakeYt());
+    cache = new AudioCache(yt as any, 'mp3');
+  });
+  afterEach(() => {
+    cache.clear();
+    jest.useRealTimers();
+  });
+  const flush = () => new Promise(r => setImmediate(r));
+
+  it('prefetches the next song 3s after prefetch(), while the current song is still downloading', async () => {
+    await cache.open(songA);
+    source(songA)!.stream.write('still-downloading');
+    cache.prefetch(songB);
+
+    jest.advanceTimersByTime(2_999);
+    await flush();
+    expect(yt.openAudio).toHaveBeenCalledTimes(1);
+
+    jest.advanceTimersByTime(1);
+    await flush();
+    await flush();
+    expect(yt.openAudio).toHaveBeenCalledTimes(2);
+    expect(yt.openAudio).toHaveBeenLastCalledWith('url:Song B Y', 'mp3');
+  });
+
+  it('keeps a song for replays, up to 32 MB', async () => {
+    const MB = 1024 * 1024;
+    const probe = await cache.open(songA);
+    probe!.stream.resume();
+    source(songA)!.stream.write(Buffer.alloc(30 * MB));
+    await flush();
+    probe!.cancel();
+    await flush();
+
+    // Replayed from memory, no second download
+    const again = await cache.open(songA);
+    let replayed = 0;
+    again!.stream.on('data', (c: Buffer) => (replayed += c.length));
+    await flush();
+    expect(replayed).toBe(30 * MB);
+    expect(yt.openAudio).toHaveBeenCalledTimes(1);
+
+    // Past 32 MB it's no longer kept, so the next open downloads again
+    again!.cancel();
+    cache.clear();
+    const long = await cache.open(songB);
+    long!.stream.resume();
+    source(songB)!.stream.write(Buffer.alloc(33 * MB));
+    await flush();
+    long!.cancel();
+    await cache.open(songB);
+    expect(yt.openAudio).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("AudioCache Discord options (prefetchAfter: 'downloaded', replayable: false)", () => {
+  let yt: ReturnType<typeof fakeYt>['yt'];
+  let source: ReturnType<typeof fakeYt>['source'];
+  let cache: AudioCache;
+  // prefetchDelayMs: 0 so a timer-based prefetch would fire at once and fail these tests
+  const make = (opts = {}) =>
+    new AudioCache(yt as any, 'webm', { prefetchAfter: 'downloaded', replayable: false, prefetchDelayMs: 0, ...opts });
+  const started = () => yt.search.mock.calls.map(c => c[0]);
+
+  beforeEach(() => {
+    ({ yt, source } = fakeYt());
+    cache = make();
+  });
+  afterEach(() => cache.clear());
+
+  it("doesn't start the next download until the current song has finished downloading", async () => {
+    const a = await cache.open(songA);
+    a!.stream.resume();
+    source(songA)!.stream.write('part-');
+    cache.prefetch(songB);
+    await tick(30);
+    expect(started()).toEqual(['Song A X']); // still one yt-dlp
+
+    source(songA)!.stream.end('end');
+    await tick();
+    expect(started()).toEqual(['Song A X', 'Song B Y']);
+    expect(yt.openAudio).toHaveBeenLastCalledWith('url:Song B Y', 'webm');
+
+    // ...and the song change plays from the prefetch
+    source(songB)!.stream.write('buffered-');
+    await tick();
+    const next = await cache.open(songB);
+    const done = readAll(next!.stream);
+    source(songB)!.stream.end('live');
+    expect(await done).toBe('buffered-live');
+    expect(yt.openAudio).toHaveBeenCalledTimes(2);
+  });
+
+  it('starts the prefetch at once when the current song is already downloaded', async () => {
+    const a = await cache.open(songA);
+    a!.stream.resume();
+    source(songA)!.stream.end('all');
+    await tick();
+
+    cache.prefetch(songB);
+    await tick();
+    expect(started()).toEqual(['Song A X', 'Song B Y']);
+  });
+
+  it('never starts a prefetch for a song that is no longer next', async () => {
+    await cache.open(songA);
+    cache.prefetch(songB);
+    cache.prefetch(songC); // queue changed while waiting
+    await tick();
+    source(songA)!.stream.end('done');
+    await tick();
+    expect(started()).toEqual(['Song A X', 'Song C Z']);
+
+    cache.clear();
+    await cache.open(songA);
+    cache.prefetch(songB);
+    cache.prefetch(undefined); // nothing next any more
+    source(songA, 1)!.stream.end('done');
+    await tick();
+    expect(started()).toEqual(['Song A X', 'Song C Z', 'Song A X']);
+  });
+
+  it("doesn't leave the prefetch waiting when the current song is dropped, fails or is replaced", async () => {
+    // Dropped (stalled, or removed from the queue)
+    await cache.open(songA);
+    cache.prefetch(songB);
+    await tick();
+    cache.dropCurrent();
+    await tick();
+    expect(started()).toEqual(['Song A X', 'Song B Y']);
+
+    // No YouTube result for the current song
+    cache.clear();
+    yt.search.mockResolvedValueOnce(null as never);
+    const opening = cache.open(songA);
+    cache.prefetch(songB);
+    expect(await opening).toBeNull();
+    await tick();
+    expect(started()).toEqual(['Song A X', 'Song B Y', 'Song A X', 'Song B Y']);
+
+    // A different song opened while waiting: wait for that one's download instead
+    cache.clear();
+    await cache.open(songA);
+    cache.prefetch(songC);
+    await cache.open(songB);
+    await tick();
+    expect(started()).toEqual(['Song A X', 'Song B Y', 'Song A X', 'Song B Y', 'Song A X', 'Song B Y']);
+    source(songB, 2)!.stream.end('done');
+    await tick();
+    expect(started().at(-1)).toBe('Song C Z');
+  });
+
+  it("doesn't keep a song's audio for replays: opening it again downloads it again", async () => {
+    const first = await cache.open(songA);
+    const done = readAll(first!.stream);
+    source(songA)!.stream.write('first-');
+    await tick();
+    const song = (cache as any).songs.values().next().value;
+    expect(song.chunks).toEqual([]);
+
+    source(songA)!.stream.end('second');
+    expect(await done).toBe('first-second');
+    expect(song.chunks).toEqual([]);
+
+    const again = await cache.open(songA);
+    expect(again).not.toBeNull();
+    expect(yt.openAudio).toHaveBeenCalledTimes(2);
+  });
+});
