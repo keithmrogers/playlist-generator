@@ -1,5 +1,7 @@
 import { jest } from '@jest/globals';
 import { PassThrough, Readable, Writable } from 'stream';
+import { readFileSync } from 'fs';
+import { demuxProbe, StreamType } from '@discordjs/voice';
 import { AudioCache } from '../../src/services/audio-cache.js';
 
 const songA = { name: 'Song A', artists: ['X'] };
@@ -222,8 +224,9 @@ describe('AudioCache', () => {
     await tick();
 
     expect(cache.status()).toEqual({
-      current: { name: 'Song A', bytes: 5, ended: false },
-      next: { name: 'Song B', bytes: 0, ended: false, failed: false },
+      // Nothing has read Song A yet: its 5 bytes are the reader's backlog
+      current: { name: 'Song A', bytes: 5, ended: false, paused: false, backlogBytes: 5 },
+      next: { name: 'Song B', bytes: 0, ended: false, failed: false, paused: false },
     });
   });
 });
@@ -403,5 +406,69 @@ describe("AudioCache Discord options (prefetchAfter: 'downloaded', replayable: f
     const again = await cache.open(songA);
     expect(again).not.toBeNull();
     expect(yt.openAudio).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("AudioCache readers and Discord's demuxProbe", () => {
+  // demuxProbe (@discordjs/voice) reads a stream until it finds the Opus head,
+  // then puts what it read back with push(). That fails if the reader's end was
+  // already queued (a fully downloaded song) and reorders the audio if later
+  // chunks were already buffered. A fully prefetched song hit this every time.
+  const webm = readFileSync(new URL('../fixtures/audio/song-a.webm', import.meta.url));
+  const readBytes = (r: Readable) =>
+    new Promise<Buffer>((resolve, reject) => {
+      const parts: Buffer[] = [];
+      r.on('data', c => parts.push(c));
+      r.on('end', () => resolve(Buffer.concat(parts)));
+      r.on('error', reject);
+      r.resume(); // demuxProbe leaves it paused; Discord's player resumes it
+    });
+
+  for (const replayable of [false, true]) {
+    it(`a fully downloaded song survives demuxProbe intact (replayable: ${replayable})`, async () => {
+      const { yt, source } = fakeYt();
+      const cache = new AudioCache(yt as any, 'webm', { prefetchAfter: 'downloaded', replayable });
+      try {
+        await cache.open(songA);
+        cache.prefetch(songB);
+        source(songA)!.stream.end();
+        await tick();
+        // Song B downloads in full, in small chunks, before it plays
+        const b = source(songB)!.stream;
+        for (let i = 0; i < webm.length; i += 4096) b.write(webm.subarray(i, i + 4096));
+        b.end();
+        await tick(20);
+
+        const audio = await cache.open(songB);
+        const errors: Error[] = [];
+        audio!.stream.on('error', e => errors.push(e));
+        const { stream, type } = await demuxProbe(audio!.stream);
+        expect(type).toBe(StreamType.WebmOpus);
+        const bytes = await readBytes(stream);
+        expect(errors).toEqual([]);
+        expect(bytes.equals(webm)).toBe(true);
+      } finally {
+        cache.clear();
+      }
+    });
+  }
+
+  it('a song still downloading survives demuxProbe intact', async () => {
+    const { yt, source } = fakeYt();
+    const cache = new AudioCache(yt as any, 'webm', { prefetchAfter: 'downloaded', replayable: false });
+    try {
+      const audio = await cache.open(songA);
+      const a = source(songA)!.stream;
+      // More than the probe needs, in several chunks, already buffered
+      for (let i = 0; i < 20_480; i += 4096) a.write(webm.subarray(i, i + 4096));
+      await tick();
+      const probed = demuxProbe(audio!.stream);
+      const { stream } = await probed;
+      const bytes = readBytes(stream);
+      a.end(webm.subarray(20_480));
+      expect((await bytes).equals(webm)).toBe(true);
+    } finally {
+      cache.clear();
+    }
   });
 });

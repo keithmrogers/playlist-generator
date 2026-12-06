@@ -46,3 +46,43 @@ it('builds the local-mode mp3 cache with the default options', () => {
   expect(opts).toBeUndefined();
   expect(app.listen).toHaveBeenCalled();
 });
+
+it('GET /debug/audio shows the audio debug log as text and switches verbose on and off', async () => {
+  const { audioDebug, audioEvent } = await import('../src/services/audio-debug.js');
+  const route = app.get.mock.calls.find(c => c[0] === '/debug/audio');
+  expect(route).toBeDefined();
+  const handler = route![1] as (req: unknown, res: unknown) => void;
+  const call = (query: Record<string, string>) => {
+    let body = '';
+    const res = {
+      type: jest.fn(() => res),
+      setHeader: jest.fn(() => res),
+      send: jest.fn((b: string) => (body = b)),
+    };
+    handler({ query }, res);
+    expect(res.type).toHaveBeenCalledWith('text/plain');
+    return body;
+  };
+  const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    audioDebug.setVerbose(false);
+    audioEvent('test', 'a key event');
+    audioEvent('test', 'a detail event', true);
+    let body = call({});
+    expect(body).toMatch(/^verbose: off/);
+    expect(body).toContain('[test] a key event');
+    expect(body).not.toContain('a detail event');
+
+    body = call({ verbose: 'on' });
+    expect(body).toMatch(/^verbose: on/);
+    expect(audioDebug.verbose).toBe(true);
+    audioEvent('test', 'another detail event', true);
+    expect(call({})).toContain('[test] another detail event');
+
+    expect(call({ verbose: 'off' })).toMatch(/^verbose: off/);
+    expect(audioDebug.verbose).toBe(false);
+  } finally {
+    audioDebug.setVerbose(false);
+    log.mockRestore();
+  }
+});

@@ -1,6 +1,7 @@
 import { Readable } from 'stream';
 import type { Track } from './playlist-service.js';
 import type { AudioFormat, AudioStreamHandle, YouTubeService } from './youtube-service.js';
+import { audioEvent, kb, songLabel } from './audio-debug.js';
 
 export interface AudioCacheOptions {
   /** When to start downloading the next song:
@@ -38,7 +39,25 @@ type TrackKey = Pick<Track, 'name' | 'artists'>;
 const keyOf = (t: TrackKey) => JSON.stringify([t.name, t.artists]);
 const queryOf = (t: TrackKey) => `${t.name} ${t.artists.join(' ')}`;
 
-/** One song's audio, downloaded once and replayable to any number of readers. */
+/** A reader of one song, and the audio it hasn't been handed yet. */
+interface ReaderEntry {
+  reader: Readable;
+  /** Chunks not yet pushed to `reader`. */
+  queue: Buffer[];
+  queued: number;
+  /** The reader asked for data (`_read`) and hasn't been pushed any since. */
+  wanting: boolean;
+}
+
+/**
+ * One song's audio, downloaded once and replayable to any number of readers.
+ *
+ * Each reader is handed one chunk per `_read`, and its end only once every
+ * chunk has been taken. `demuxProbe` relies on this: once it has found the
+ * format it puts the bytes it read back with `push()`, which fails (and kills
+ * the song) if the end was already queued, and lands out of order if later
+ * chunks were already buffered in the reader.
+ */
 class BufferedSong {
   readonly track: TrackKey;
   readonly ready: Promise<'ok' | 'none'>;
@@ -52,37 +71,57 @@ class BufferedSong {
   private chunks: Buffer[] = [];
   private retained = 0;
   private replayable = true;
-  private readers = new Set<Readable>();
-  /** Readers that asked for more data (`_read`) and haven't been pushed any since. */
-  private wanting = new Set<Readable>();
+  private readers = new Set<ReaderEntry>();
+  /** The download is paused (backpressure or the prefetch limit). */
+  paused = false;
+  private readonly startedAt = Date.now();
+  private firstDataAt?: number;
 
   constructor(
     track: TrackKey,
     private opts: Required<AudioCacheOptions>,
     start: () => Promise<AudioStreamHandle | null>,
-    private onEnded: () => void = () => {}
+    private onEnded: () => void = () => {},
+    private logSource = 'cache'
   ) {
     this.track = track;
+    this.log('download requested');
     this.ready = start().then(
       handle => {
         if (!handle) {
           this.failed = true;
+          this.log('no YouTube result');
           return 'none' as const;
         }
         if (this.destroyed) {
           handle.cancel();
           return 'none' as const;
         }
+        this.log(`download started after ${this.since()}`);
         this.attach(handle);
         return 'ok' as const;
       },
       err => {
         this.failed = true;
+        this.log(`download failed after ${this.since()}: ${String(err?.message ?? err)}`);
         throw err;
       }
     );
     // A prefetch nobody ends up using must not raise an unhandled rejection
     this.ready.catch(() => {});
+  }
+
+  private log(message: string, detail = false): void {
+    audioEvent(this.logSource, `${songLabel(this.track)}: ${message}`, detail);
+  }
+
+  private since(from = this.startedAt): string {
+    return `${((Date.now() - from) / 1000).toFixed(1)}s`;
+  }
+
+  /** Audio downloaded but not yet taken by the reader furthest behind. */
+  get backlog(): number {
+    return Math.max(0, ...[...this.readers].map(e => e.queued));
   }
 
   /** Mark as playing now: lifts the prefetch size limit. */
@@ -101,6 +140,10 @@ class BufferedSong {
   }
 
   private onData(chunk: Buffer): void {
+    if (this.firstDataAt === undefined) {
+      this.firstDataAt = Date.now();
+      this.log(`first audio after ${this.since()}`);
+    }
     this.bytes += chunk.length;
     if (this.replayable) {
       this.chunks.push(chunk);
@@ -112,9 +155,10 @@ class BufferedSong {
         this.retained = 0;
       }
     }
-    for (const reader of this.readers) {
-      this.wanting.delete(reader);
-      reader.push(chunk);
+    for (const entry of this.readers) {
+      entry.queue.push(chunk);
+      entry.queued += chunk.length;
+      this.feed(entry);
     }
     this.updateFlow();
   }
@@ -124,8 +168,32 @@ class BufferedSong {
     this.ended = true;
     // yt-dlp exited without audio (e.g. a transient 403): don't reuse it
     if (this.bytes === 0) this.failed = true;
-    for (const reader of this.readers) reader.push(null);
+    if (!this.destroyed) {
+      const backlog = [...this.readers].map(e => kb(e.queued)).join(', ');
+      this.log(
+        this.bytes === 0
+          ? `download ended with no audio after ${this.since()}`
+          : `download ended: ${kb(this.bytes)} in ${this.since()}` + (backlog ? `, reader backlog ${backlog}` : '')
+      );
+    }
+    for (const entry of this.readers) this.feed(entry);
     if (!this.destroyed) this.onEnded();
+  }
+
+  /** Hand a reader that asked for data its next chunk, or its end once it has them all. */
+  private feed(entry: ReaderEntry): void {
+    if (!entry.wanting) return;
+    const chunk = entry.queue.shift();
+    if (chunk) {
+      entry.queued -= chunk.length;
+      entry.wanting = false;
+      entry.reader.push(chunk);
+    } else if (this.ended) {
+      entry.wanting = false;
+      this.readers.delete(entry);
+      this.log('reader got the whole song');
+      entry.reader.push(null);
+    }
   }
 
   /** Pause the download when nothing needs more data yet, resume when something does. */
@@ -134,10 +202,9 @@ class BufferedSong {
     const pause =
       (!this.serving && this.bytes >= this.opts.prefetchMaxBytes) ||
       (this.replayable && this.readers.size === 0 && this.retained >= this.opts.retainMaxBytes) ||
-      // Node calls _read() before taking the chunk it hands out, so a reader can
-      // still look full when it asks for more. It won't ask again until it gets
-      // a push, so a reader that asked must never hold the download paused.
-      [...this.readers].some(r => !this.wanting.has(r) && r.readableLength >= r.readableHighWaterMark);
+      // A reader that's behind by its high-water mark holds the download until it catches up
+      [...this.readers].some(e => e.queued >= this.opts.readerHighWaterMark);
+    this.paused = pause;
     if (pause) this.source.pause();
     else this.source.resume();
   }
@@ -145,51 +212,56 @@ class BufferedSong {
   /** A new stream of the song from the start, or null if it's too long to replay. */
   reader(): Readable | null {
     if (!this.replayable || this.destroyed) return null;
-    const reader = new Readable({
-      highWaterMark: this.opts.readerHighWaterMark,
-      read: () => {
-        if (this.readers.has(reader)) this.wanting.add(reader);
-        this.updateFlow();
-      },
+    const entry: ReaderEntry = {
+      // Holds no read-ahead of its own: the queue is the buffer (see the class comment)
+      reader: new Readable({
+        highWaterMark: 0,
+        read: () => {
+          entry.wanting = true;
+          this.feed(entry);
+          this.updateFlow();
+        },
+      }),
+      queue: [...this.chunks],
+      queued: this.retained,
+      wanting: false,
+    };
+    entry.reader.on('error', () => {});
+    entry.reader.once('close', () => {
+      if (this.readers.has(entry) && !this.destroyed) {
+        this.log(`reader closed before the end (${kb(entry.queued)} not taken, download ${this.ended ? 'ended' : 'running'})`);
+      }
+      this.readers.delete(entry);
+      this.updateFlow();
     });
-    reader.on('error', () => {});
-    for (const chunk of this.chunks) reader.push(chunk);
+    this.readers.add(entry);
+    this.log(`reader opened: ${kb(entry.queued)} ready, download ${this.ended ? 'ended' : 'running'}`);
     if (!this.opts.replayable) {
       // Hand what was buffered to this one reader and keep nothing for replays
       this.replayable = false;
       this.chunks = [];
       this.retained = 0;
     }
-    if (this.ended) {
-      reader.push(null);
-    } else {
-      this.readers.add(reader);
-      reader.once('close', () => {
-        this.readers.delete(reader);
-        this.wanting.delete(reader);
-        this.updateFlow();
-      });
-    }
     this.updateFlow();
-    return reader;
+    return entry.reader;
   }
 
   /** Stop the download and end every reader. */
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.log(this.ended ? 'dropped' : `dropped, download cancelled at ${kb(this.bytes)}`);
     this.handle?.cancel();
-    for (const reader of this.readers) reader.push(null);
+    for (const entry of this.readers) entry.reader.push(null);
     this.readers.clear();
-    this.wanting.clear();
     this.chunks = [];
     this.retained = 0;
   }
 }
 
 export interface AudioCacheStatus {
-  current: { name: string; bytes: number; ended: boolean } | null;
-  next: { name: string; bytes: number; ended: boolean; failed: boolean } | null;
+  current: { name: string; bytes: number; ended: boolean; paused: boolean; backlogBytes: number } | null;
+  next: { name: string; bytes: number; ended: boolean; failed: boolean; paused: boolean } | null;
 }
 
 /**
@@ -216,9 +288,12 @@ export class AudioCache {
   /** With `prefetchAfter: 'downloaded'`: the next song, waiting for the current download to finish */
   private pendingPrefetch?: { key: string; track: TrackKey };
   private opts: Required<AudioCacheOptions>;
+  /** Source name in the audio debug log. */
+  private logSource: string;
 
   constructor(private yt: YouTubeService, private format: AudioFormat, opts: AudioCacheOptions = {}) {
     this.opts = { ...DEFAULTS, ...opts };
+    this.logSource = format === 'webm' ? 'discord-cache' : 'local-cache';
   }
 
   private start(track: TrackKey): BufferedSong {
@@ -233,7 +308,8 @@ export class AudioCache {
       },
       () => {
         if (this.currentKey === key && this.songs.get(key) === song) this.startPendingPrefetch();
-      }
+      },
+      this.logSource
     );
     this.songs.set(key, song);
     return song;
@@ -266,6 +342,7 @@ export class AudioCache {
     const current = this.currentKey === undefined ? undefined : this.songs.get(this.currentKey);
     if (current && !current.ended && !current.failed) return;
     this.pendingPrefetch = undefined;
+    audioEvent(this.logSource, `prefetch of ${songLabel(pending.track)} can start now`);
     this.start(pending.track);
   }
 
@@ -287,6 +364,11 @@ export class AudioCache {
       this.forget(key);
       song = undefined;
     }
+    audioEvent(
+      this.logSource,
+      `open ${songLabel(track)}: ` +
+        (song ? `prefetched (${kb(song.bytes)}, download ${song.ended ? 'ended' : 'running'})` : 'not prefetched')
+    );
     song ??= this.start(track);
     song.serve();
 
@@ -331,10 +413,12 @@ export class AudioCache {
     this.nextKey = key;
     if (this.songs.has(key)) return;
     if (this.opts.prefetchAfter === 'downloaded') {
+      audioEvent(this.logSource, `next song ${songLabel(track)}: waits for the current download to end`);
       this.pendingPrefetch = { key, track };
       this.startPendingPrefetch();
       return;
     }
+    audioEvent(this.logSource, `next song ${songLabel(track)}: prefetch in ${this.opts.prefetchDelayMs} ms`, true);
     this.prefetchTimer = setTimeout(() => {
       this.prefetchTimer = undefined;
       if (this.nextKey === key && !this.songs.has(key)) this.start(track);
@@ -343,6 +427,7 @@ export class AudioCache {
 
   /** Drop the song playing now (e.g. it stalled), so it isn't reused. */
   dropCurrent(): void {
+    audioEvent(this.logSource, 'current song dropped');
     if (this.currentKey !== this.nextKey) this.forget(this.currentKey);
     this.currentKey = undefined;
     // Nothing is downloading for playback now, so a waiting prefetch can go
@@ -365,12 +450,20 @@ export class AudioCache {
   status(): AudioCacheStatus {
     const describe = (key: string | undefined) => {
       const song = key ? this.songs.get(key) : undefined;
-      return song ? { name: song.track.name, bytes: song.bytes, ended: song.ended, failed: song.failed } : null;
+      return song
+        ? { name: song.track.name, bytes: song.bytes, ended: song.ended, failed: song.failed, paused: song.paused, backlogBytes: song.backlog }
+        : null;
     };
     const current = describe(this.currentKey);
     return {
-      current: current && { name: current.name, bytes: current.bytes, ended: current.ended },
-      next: describe(this.nextKey),
+      current: current && {
+        name: current.name,
+        bytes: current.bytes,
+        ended: current.ended,
+        paused: current.paused,
+        backlogBytes: current.backlogBytes,
+      },
+      next: (n => n && { name: n.name, bytes: n.bytes, ended: n.ended, failed: n.failed, paused: n.paused })(describe(this.nextKey)),
     };
   }
 }
