@@ -130,9 +130,8 @@ export class YouTubeService {
       '--quiet',
       '--no-update',
       '--no-playlist',
-      // Prefer mixed web/android clients; this avoids frequent 403 failures
-      // when YouTube temporarily restricts one client profile.
-      '--extractor-args', 'youtube:player_client=android,web',
+      // Leave player_client at yt-dlp's default: forcing android,web now gets
+      // image-only formats (SABR), and yt-dlp tracks working clients itself.
       '--js-runtimes', `node:${process.execPath}`,
     ];
   }
@@ -147,7 +146,18 @@ export class YouTubeService {
    * those. `AudioCache` owns the handles and cancels them when a song is dropped.
    */
   openAudio(url: string, format: AudioFormat): AudioStreamHandle {
-    const ytdlp = spawn(YTDLP_BIN, this.ytdlpStreamArgs(url), { stdio: ['ignore', 'pipe', 'ignore'] });
+    const ytdlp = spawn(YTDLP_BIN, this.ytdlpStreamArgs(url), { stdio: ['ignore', 'pipe', 'pipe'] });
+    // Log what yt-dlp says: with --quiet, stderr only carries warnings and
+    // errors, and a failed stream otherwise just looks like an instantly
+    // finished track.
+    // Skip it once we cancel: a killed yt-dlp reports "Interrupted by user".
+    let cancelled = false;
+    ytdlp.stderr?.on('error', noop);
+    ytdlp.stderr?.on('data', (chunk: Buffer) => {
+      if (cancelled) return;
+      const text = chunk.toString().trim();
+      if (text) console.warn(`[yt-dlp] ${text}`);
+    });
     const procs: ChildProcess[] = [ytdlp];
     let stream: Readable | null = ytdlp.stdout;
 
@@ -173,7 +183,6 @@ export class YouTubeService {
       throw new Error('Failed to create audio stream');
     }
 
-    let cancelled = false;
     return {
       stream,
       cancel: () => {

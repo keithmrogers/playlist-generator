@@ -11,6 +11,7 @@ const fakeProc = () => {
   const proc: any = new EventEmitter();
   proc.stdin = new PassThrough();
   proc.stdout = new PassThrough();
+  proc.stderr = new PassThrough();
   proc.kill = jest.fn();
   proc.exitCode = null;
   proc.signalCode = null;
@@ -54,9 +55,40 @@ describe('YouTubeService.openAudio', () => {
           URL, '-o', '-', '-f', 'bestaudio[ext=webm]/bestaudio/best', '--quiet', '--no-playlist',
           '--js-runtimes', expect.stringContaining('node:'),
         ]),
-        expect.objectContaining({ stdio: ['ignore', 'pipe', 'ignore'] })
+        expect.objectContaining({ stdio: ['ignore', 'pipe', 'pipe'] })
       );
       expect(handle.stream).toBe(ytdlp.stdout);
+    });
+
+    it('leaves the YouTube player client to yt-dlp', () => {
+      queueSpawns(1);
+      service.openAudio(URL, 'webm');
+
+      const args = spawnMock.mock.calls[0][1] as string[];
+      expect(args).not.toContain('--extractor-args');
+    });
+
+    it("logs yt-dlp's warnings and errors", () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const [ytdlp] = queueSpawns(1);
+      service.openAudio(URL, 'webm');
+
+      ytdlp.stderr.emit('data', Buffer.from('ERROR: Requested format is not available\n'));
+
+      expect(warn).toHaveBeenCalledWith('[yt-dlp] ERROR: Requested format is not available');
+      warn.mockRestore();
+    });
+
+    it("doesn't log yt-dlp once the stream is cancelled", () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const [ytdlp] = queueSpawns(1);
+      const handle = service.openAudio(URL, 'webm');
+
+      handle.cancel();
+      ytdlp.stderr.emit('data', Buffer.from('ERROR: Interrupted by user\n'));
+
+      expect(warn).not.toHaveBeenCalled();
+      warn.mockRestore();
     });
 
     it('silences process and stream errors', () => {
