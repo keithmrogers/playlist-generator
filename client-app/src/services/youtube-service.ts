@@ -104,15 +104,20 @@ export class YouTubeService {
       '--quiet',
       '--no-update',
       '--no-playlist',
-      // Prefer mixed web/android clients; this avoids frequent 403 failures
-      // when YouTube temporarily restricts one client profile.
-      '--extractor-args', 'youtube:player_client=android,web',
+      // Leave player_client at yt-dlp's default: forcing android,web now gets
+      // image-only formats (SABR), and yt-dlp tracks working clients itself.
     ];
     const proc = spawn(YTDLP_BIN, [...args, '--js-runtimes', `node:${process.execPath}`], { stdio: ['ignore', 'pipe', 'pipe'] });
     this.currentProcess = proc;
-    // Suppress errors on subprocess and its stderr
-    proc.on('error', () => {});
+    // Suppress errors on subprocess and its stderr, but log what yt-dlp says:
+    // with --quiet, stderr only carries warnings and errors, and a failed
+    // stream otherwise just looks like an instantly finished track.
+    proc.on('error', (err) => console.error(`[YouTubeService] failed to spawn yt-dlp:`, err.message));
     proc.stderr.on('error', () => {});
+    proc.stderr.on('data', (chunk: Buffer) => {
+      const text = chunk.toString().trim();
+      if (text) console.warn(`[yt-dlp] ${text}`);
+    });
     proc.on('close', () => { this.currentProcess = undefined; });
     const stream = proc.stdout;
     if (!stream) {
