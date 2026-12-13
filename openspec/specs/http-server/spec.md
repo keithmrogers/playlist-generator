@@ -56,6 +56,29 @@ The server SHALL expose `POST /pause`, `POST /resume`, and `POST /skip` for play
 - **WHEN** any control endpoint is called and no playlist is loaded
 - **THEN** the response is `409` with a JSON error body
 
+### Requirement: Thumbs-up endpoint
+The server SHALL expose `POST /playlists/:name/tracks/thumbs-up` with body `{ name, artists }`, counting at most one soundboard vote per song play (voter `soundboard`, shared with Discord votes).
+
+#### Scenario: First vote this play
+- **WHEN** the soundboard votes for the playing song for the first time this play
+- **THEN** the song's count goes up by one and the response is `200 { ok: true, thumbsUp: <count>, alreadyVoted: false }`
+
+#### Scenario: Repeat vote this play
+- **WHEN** the soundboard votes again for the same play
+- **THEN** the count is unchanged and the response is `200 { ok: true, thumbsUp: <count>, alreadyVoted: true }`
+
+#### Scenario: Song not playing now
+- **WHEN** the vote is for a song in the playlist that isn't the one playing
+- **THEN** it is counted (no per-play limit applies) and `alreadyVoted` is `false`
+
+#### Scenario: Bad body
+- **WHEN** the body isn't `{ name: string, artists: string[] }`
+- **THEN** the response is `400` with a JSON error body and nothing is counted
+
+#### Scenario: Song not in the playlist
+- **WHEN** the playlist doesn't exist or doesn't contain the song
+- **THEN** the response is `404` with a JSON error body
+
 ### Requirement: SSE now-playing status stream
 The server SHALL expose `GET /status` as a Server-Sent Events stream that pushes state updates to connected clients.
 

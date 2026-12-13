@@ -2,6 +2,7 @@ import { create as createYoutubeDl } from 'youtube-dl-exec';
 import { Readable } from 'stream';
 import { spawn } from 'child_process';
 import { createRequire } from 'module';
+import { existsSync } from 'fs';
 import type { ChildProcess } from 'child_process';
 import type { YouTubeCache } from './youtube-cache.js';
 
@@ -18,14 +19,40 @@ try {
 // default youtube-dl-exec instance always points at the bundled path.
 const youtubedl = createYoutubeDl(YTDLP_BIN);
 
+// Prefer ffmpeg-static's binary; fall back to the system ffmpeg (installed in the container).
+let ffmpegStaticPath: string | null = null;
+try {
+  ffmpegStaticPath = require('ffmpeg-static') as string | null;
+} catch {
+  // not installed; use the system ffmpeg
+}
+const FFMPEG_BIN: string = ffmpegStaticPath && existsSync(ffmpegStaticPath) ? ffmpegStaticPath : 'ffmpeg';
+
+const noop = () => {};
+
+/** SIGINT, then SIGTERM at 100ms, then SIGKILL at 500ms, stopping once the process has exited. */
+function killProcess(proc: ChildProcess): void {
+  const running = () => proc.exitCode === null && proc.signalCode === null;
+  proc.kill('SIGINT');
+  setTimeout(() => { if (running()) proc.kill('SIGTERM'); }, 100);
+  setTimeout(() => { if (running()) proc.kill('SIGKILL'); }, 500);
+}
+
+/** A running yt-dlp (→ ffmpeg) pipeline. `cancel` stops only this pipeline. */
+export interface AudioStreamHandle {
+  stream: Readable;
+  cancel(): void;
+}
+
 export interface YouTubeVideo {
   id: string;
   title: string;
   url: string;
 }
 
+export type AudioFormat = 'webm' | 'mp3';
+
 export class YouTubeService {
-  private currentProcess?: ChildProcess;
   private cache?: YouTubeCache;
 
   constructor(cache?: YouTubeCache) {
@@ -95,9 +122,8 @@ export class YouTubeService {
     return result;
   }
 
-  async getAudioStream(url: string): Promise<Readable> {
-    // Spawn yt-dlp directly for continuous audio streaming
-    const args = [
+  private ytdlpStreamArgs(url: string): string[] {
+    return [
       url,
       '-o', '-',
       '-f', 'bestaudio[ext=webm]/bestaudio/best',
@@ -106,44 +132,62 @@ export class YouTubeService {
       '--no-playlist',
       // Leave player_client at yt-dlp's default: forcing android,web now gets
       // image-only formats (SABR), and yt-dlp tracks working clients itself.
+      '--js-runtimes', `node:${process.execPath}`,
     ];
-    const proc = spawn(YTDLP_BIN, [...args, '--js-runtimes', `node:${process.execPath}`], { stdio: ['ignore', 'pipe', 'pipe'] });
-    this.currentProcess = proc;
-    // Suppress errors on subprocess and its stderr, but log what yt-dlp says:
-    // with --quiet, stderr only carries warnings and errors, and a failed
-    // stream otherwise just looks like an instantly finished track.
-    proc.on('error', (err) => console.error(`[YouTubeService] failed to spawn yt-dlp:`, err.message));
-    proc.stderr.on('error', () => {});
-    proc.stderr.on('data', (chunk: Buffer) => {
+  }
+
+  /**
+   * Start streaming a video's audio.
+   * - `webm`: yt-dlp's audio as-is, for Discord (demuxProbe reads WebM/Opus).
+   * - `mp3`: yt-dlp piped through ffmpeg, for the browser. A plain MP3 stream
+   *   plays everywhere, including iPhone Safari, which is unreliable with WebM/Opus.
+   *
+   * Each call gets its own processes, and the handle's `cancel()` stops only
+   * those. `AudioCache` owns the handles and cancels them when a song is dropped.
+   */
+  openAudio(url: string, format: AudioFormat): AudioStreamHandle {
+    const ytdlp = spawn(YTDLP_BIN, this.ytdlpStreamArgs(url), { stdio: ['ignore', 'pipe', 'pipe'] });
+    // Log what yt-dlp says: with --quiet, stderr only carries warnings and
+    // errors, and a failed stream otherwise just looks like an instantly
+    // finished track.
+    ytdlp.stderr?.on('error', noop);
+    ytdlp.stderr?.on('data', (chunk: Buffer) => {
       const text = chunk.toString().trim();
       if (text) console.warn(`[yt-dlp] ${text}`);
     });
-    proc.on('close', () => { this.currentProcess = undefined; });
-    const stream = proc.stdout;
+    const procs: ChildProcess[] = [ytdlp];
+    let stream: Readable | null = ytdlp.stdout;
+
+    if (format === 'mp3') {
+      const ffmpeg = spawn(
+        FFMPEG_BIN,
+        ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-vn', '-c:a', 'libmp3lame', '-b:a', '160k', '-f', 'mp3', 'pipe:1'],
+        { stdio: ['pipe', 'pipe', 'ignore'] }
+      );
+      procs.push(ffmpeg);
+      if (ytdlp.stdout && ffmpeg.stdin) ytdlp.stdout.pipe(ffmpeg.stdin);
+      stream = ffmpeg.stdout;
+    }
+
+    // Silence spawn failures and broken pipes after cancellation
+    for (const proc of procs) {
+      proc.on('error', noop);
+      proc.stdin?.on('error', noop);
+      proc.stdout?.on('error', noop);
+    }
     if (!stream) {
+      procs.forEach(killProcess);
       throw new Error('Failed to create audio stream');
     }
-    // Suppress stream errors (e.g., broken pipe) after cancellation
-    stream.on('error', () => {});
-    return stream;
-  }
 
-  /** Cancel any in-flight yt-dlp audio stream */
-  public cancelStream(): void {
-    if (this.currentProcess) {
-      const proc = this.currentProcess;
-      // first try to interrupt gracefully
-      proc.kill('SIGINT');
-      // if still running, try termination
-      setTimeout(() => { if (!proc.killed) proc.kill('SIGTERM'); }, 100);
-      // if still running after timeout, force kill
-      setTimeout(() => { if (!proc.killed) proc.kill('SIGKILL'); }, 500);
-      this.currentProcess = undefined;
-    }
-  }
-
-  /** Cleanup the YouTubeService, cancelling any active process */
-  public destroy(): void {
-    this.cancelStream();
+    let cancelled = false;
+    return {
+      stream,
+      cancel: () => {
+        if (cancelled) return;
+        cancelled = true;
+        procs.forEach(killProcess);
+      },
+    };
   }
 }

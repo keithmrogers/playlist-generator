@@ -1,15 +1,15 @@
 ## ADDED Requirements
 
-### Requirement: Mood grid displays four fixed mood buttons
-The UI SHALL display exactly four fixed mood buttons — Ambient, Action, Foreboding, Triumphant — arranged in a 2×2 grid, regardless of what playlist files exist on disk.
+### Requirement: Mood grid shows one button per playlist
+The UI SHALL build the mood buttons from `GET /playlists`, one per playlist `name`, and SHALL NOT hard-code mood names.
 
 #### Scenario: Page loaded with mode selected
 - **WHEN** the soundboard view is shown after mode selection
-- **THEN** four large buttons are displayed: Ambient, Action, Foreboding, Triumphant; no dynamic loading from `/playlists` is required to render the grid
+- **THEN** the UI fetches `GET /playlists` and shows one large button per playlist, labelled with its `name`
 
-#### Scenario: Missing playlist file
-- **WHEN** a mood button is tapped but no playlist JSON with a matching `name` exists on disk
-- **THEN** the server returns an error and the UI shows a brief error state on that button (e.g., red flash); the button does not disappear
+#### Scenario: Playlist missing when tapped
+- **WHEN** a mood button is tapped but no playlist with that `name` exists any more
+- **THEN** the server returns an error and the UI shows a brief error state on that button (e.g., red flash)
 
 ### Requirement: Tapping a mood button switches playback immediately
 The UI SHALL send `POST /play/:name` when a mood button is tapped and reflect the active playlist visually.
@@ -65,3 +65,26 @@ The UI SHALL be usable on a phone held in one hand without zooming or horizontal
 #### Scenario: Phone viewport
 - **WHEN** the page is opened on a screen narrower than 480px
 - **THEN** mood buttons stack into a 2-column grid, the now-playing strip is pinned to the bottom, and all text is legible without zooming
+
+### Requirement: Song vote counts in the now-playing strip
+The UI SHALL show the current song's thumbs-up and thumbs-down counts in the now-playing strip, from `track.thumbsUp` and `track.thumbsDown` in the SSE state (missing counts show as 0).
+
+#### Scenario: Track with votes
+- **WHEN** a track is playing
+- **THEN** the 👍 button shows its thumbs-up count and a 👎 count is shown next to it
+
+#### Scenario: One thumbs-up per song play
+- **WHEN** the user taps 👍 and the server counts it, or returns `alreadyVoted: true`
+- **THEN** the button shows as voted and is disabled until a new play starts (the song changes, or in Discord mode the same song starts again; local mode doesn't signal a restart, so the lock lasts until the song changes); with `alreadyVoted: true` the displayed count is left as is
+
+#### Scenario: Thumbs-down is display only
+- **WHEN** the user taps the 👎 count
+- **THEN** nothing happens; thumbs-down votes are cast from the Discord now-playing message
+
+#### Scenario: Count changes elsewhere
+- **WHEN** a vote is recorded from Discord
+- **THEN** the counts update from the next SSE state without a reload
+
+#### Scenario: Nothing playing
+- **WHEN** no track is playing
+- **THEN** neither count is shown
