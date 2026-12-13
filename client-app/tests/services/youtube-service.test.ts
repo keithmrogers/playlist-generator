@@ -79,6 +79,18 @@ describe('YouTubeService.openAudio', () => {
       warn.mockRestore();
     });
 
+    it("doesn't log yt-dlp once the stream is cancelled", () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const [ytdlp] = queueSpawns(1);
+      const handle = service.openAudio(URL, 'webm');
+
+      handle.cancel();
+      ytdlp.stderr.emit('data', Buffer.from('ERROR: Interrupted by user\n'));
+
+      expect(warn).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
+
     it('silences process and stream errors', () => {
       const [ytdlp] = queueSpawns(1);
       service.openAudio(URL, 'webm');

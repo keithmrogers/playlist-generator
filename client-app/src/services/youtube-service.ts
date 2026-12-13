@@ -150,8 +150,11 @@ export class YouTubeService {
     // Log what yt-dlp says: with --quiet, stderr only carries warnings and
     // errors, and a failed stream otherwise just looks like an instantly
     // finished track.
+    // Skip it once we cancel: a killed yt-dlp reports "Interrupted by user".
+    let cancelled = false;
     ytdlp.stderr?.on('error', noop);
     ytdlp.stderr?.on('data', (chunk: Buffer) => {
+      if (cancelled) return;
       const text = chunk.toString().trim();
       if (text) console.warn(`[yt-dlp] ${text}`);
     });
@@ -180,7 +183,6 @@ export class YouTubeService {
       throw new Error('Failed to create audio stream');
     }
 
-    let cancelled = false;
     return {
       stream,
       cancel: () => {
